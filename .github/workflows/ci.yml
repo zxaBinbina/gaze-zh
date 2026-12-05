@@ -70,6 +70,9 @@ jobs:
       - name: Lint shell scripts
         run: just lint-shell
 
+      - name: Check REUSE compliance
+        uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+
   audit:
     name: Audit
     runs-on: ubuntu-latest
@@ -88,7 +91,7 @@ jobs:
           build-deps: "false"
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-audit
 
@@ -179,9 +182,9 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.14.0"
 
       - name: Test supported GNOME Shell versions
         run: node scripts/test-gnome.mjs
@@ -198,9 +201,9 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.14.0"
 
       - name: Test KCM navigation
         run: node scripts/test-kcm.mjs
@@ -224,9 +227,9 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.14.0"
 
       - name: Test supported Cinnamon versions
         run: node scripts/test-cinnamon.mjs
@@ -528,6 +531,7 @@ jobs:
                         gnome.enable = true;
                         kde.lockScreen = true;
                         kde.loginScreen = true;
+                        kde.loginScreenHandsFree = '"$p11"';
                       };
                       security.pam.services.login.gaze = {
                         enable = true;

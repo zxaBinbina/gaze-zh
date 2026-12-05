@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+pub use crate::camera::frame_mean_luma;
 use crate::detect::{DetectError, DetectResult, FaceDetector};
 use crate::orientation::{OrientationHandle, Rotation};
 use gaze_core::config::Config;
@@ -200,16 +201,28 @@ pub enum IrFrameKind {
 pub struct IrDarkFrameGate {
     threshold: u8,
     consecutive_dark: u32,
+    previous_luma: Option<u8>,
+    strobing: bool,
 }
 
 impl IrDarkFrameGate {
     const EMITTER_DARK_STREAK: u32 = 8;
+    // A dim strobe-lit frame can sit far below the threshold yet hold a usable face, since
+    // mean luma counts the black room around it. The black gaps between strobes give it away.
+    const STROBE_GAP_MAX_LUMA: u8 = 2;
+    const STROBE_LIT_MIN_LUMA: u8 = 5;
 
     pub fn new(threshold: u8) -> Self {
         Self {
             threshold,
             consecutive_dark: 0,
+            previous_luma: None,
+            strobing: false,
         }
+    }
+
+    pub fn min_lit_luma(&self) -> u8 {
+        self.threshold.min(Self::STROBE_LIT_MIN_LUMA)
     }
 
     pub fn classify(&mut self, frame: &Mat) -> IrFrameKind {
@@ -222,8 +235,14 @@ impl IrDarkFrameGate {
         (self.classify_luma(luma), luma)
     }
 
-    fn classify_luma(&mut self, luma: u8) -> IrFrameKind {
-        if luma >= self.threshold {
+    pub fn classify_luma(&mut self, luma: u8) -> IrFrameKind {
+        if let Some(previous) = self.previous_luma.replace(luma) {
+            let (low, high) = (previous.min(luma), previous.max(luma));
+            if low <= Self::STROBE_GAP_MAX_LUMA && high >= Self::STROBE_LIT_MIN_LUMA {
+                self.strobing = true;
+            }
+        }
+        if luma >= self.threshold || (self.strobing && luma >= Self::STROBE_LIT_MIN_LUMA) {
             self.consecutive_dark = 0;
             return IrFrameKind::Lit;
         }
@@ -255,7 +274,7 @@ pub struct RgbWarmupGate {
 
 impl RgbWarmupGate {
     pub const WARMUP: std::time::Duration = std::time::Duration::from_secs(2);
-    const TREND_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+    const TREND_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
     const TREND_FRAMES: u32 = 8;
     const RISE_MARGIN: u8 = 2;
 
@@ -425,7 +444,8 @@ impl FaceChecker {
         for turns in 1..4 {
             let turn = Rotation::clockwise_quarter_turns(turns);
             let rotated = turn.rotated(frame)?;
-            let detection = lock_recover(&self.detector).detect(&rotated);
+            let detection = lock_recover(&self.detector)
+                .detect_with_color(&rotated, self.spectrum == Spectrum::Ir);
             match detection {
                 Ok(result) => {
                     self.searched_rotation = self.applied_rotation.then(turn);
@@ -489,7 +509,7 @@ impl FaceChecker {
 
         let detection = {
             let mut detector = lock_recover(&self.detector);
-            detector.detect(frame)
+            detector.detect_with_color(frame, self.spectrum == Spectrum::Ir)
         };
         let searched;
         let (frame, (bboxes, kps, mat_rgb)) = match detection {
@@ -601,39 +621,6 @@ impl FaceChecker {
 
 fn frame_is_too_dark(frame: &Mat, threshold: u8) -> bool {
     frame_mean_luma(frame).unwrap_or(0) < threshold
-}
-
-pub fn frame_mean_luma(frame: &Mat) -> anyhow::Result<u8> {
-    let size = frame.size()?;
-    let pixel_count = (size.width.max(0) * size.height.max(0)) as usize;
-    if pixel_count == 0 {
-        return Ok(0);
-    }
-
-    let channels = frame.channels() as usize;
-    if channels == 0 {
-        return Ok(0);
-    }
-
-    let bytes = frame.data_bytes()?;
-    let total: u64 = bytes
-        .chunks_exact(channels)
-        .take(pixel_count)
-        .map(|pixel| {
-            let luminance = if channels >= 3 {
-                let b = pixel[0] as u32;
-                let g = pixel[1] as u32;
-                let r = pixel[2] as u32;
-                (77 * r + 150 * g + 29 * b) >> 8
-            } else {
-                pixel.iter().map(|&v| v as u32).sum::<u32>() / channels as u32
-            };
-            luminance as u64
-        })
-        .sum();
-
-    let mean = total / pixel_count as u64;
-    Ok(mean as u8)
 }
 
 fn clamp_bbox(frame: &Mat, bbox: (f32, f32, f32, f32)) -> opencv::core::Rect {
@@ -908,6 +895,42 @@ mod tests {
     }
 
     #[test]
+    fn dim_frames_between_black_strobe_gaps_count_as_lit() {
+        let mut gate = IrDarkFrameGate::new(20);
+        assert_eq!(gate.classify_luma(14), IrFrameKind::StrobeDark);
+        for luma in [13, 12, 11, 11, 7, 7, 7, 7, 7, 7] {
+            assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
+            assert_eq!(gate.classify_luma(luma), IrFrameKind::Lit);
+        }
+    }
+
+    #[test]
+    fn steady_dim_noise_without_strobe_gaps_is_still_dark() {
+        let mut gate = IrDarkFrameGate::new(20);
+        for _ in 0..7 {
+            assert_eq!(gate.classify_luma(9), IrFrameKind::StrobeDark);
+        }
+        assert_eq!(gate.classify_luma(9), IrFrameKind::EmitterDark);
+    }
+
+    #[test]
+    fn a_strobe_too_faint_to_clear_the_gap_is_still_dark() {
+        let mut gate = IrDarkFrameGate::new(20);
+        for _ in 0..3 {
+            assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
+            assert_eq!(gate.classify_luma(4), IrFrameKind::StrobeDark);
+        }
+        assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
+        assert_eq!(gate.classify_luma(4), IrFrameKind::EmitterDark);
+    }
+
+    #[test]
+    fn the_lit_floor_never_rises_above_the_configured_threshold() {
+        assert_eq!(IrDarkFrameGate::new(20).min_lit_luma(), 5);
+        assert_eq!(IrDarkFrameGate::new(3).min_lit_luma(), 3);
+    }
+
+    #[test]
     fn rgb_warmup_gate_passes_lit_frames() {
         let mut gate = RgbWarmupGate::new(30);
         assert_eq!(
@@ -967,7 +990,7 @@ mod tests {
         let mut gate = RgbWarmupGate::new(30);
         let start = std::time::Instant::now();
 
-        for step in 0..16u64 {
+        for step in 0..RgbWarmupGate::TREND_GRACE.as_millis() as u64 / 60 {
             assert_eq!(
                 gate.classify_luma(0, start + frame_at(step * 60)),
                 RgbFrameKind::WarmupDark

@@ -130,6 +130,34 @@ pub(super) fn verify_give_up(since_face: Duration, since_usable: Duration) -> Op
     None
 }
 
+static PARALLEL_CAPTURE_FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn parallel_capture_failed(key: &str) -> bool {
+    PARALLEL_CAPTURE_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|failed| failed == key)
+}
+
+fn remember_parallel_capture_failure(key: &str) {
+    let mut failed = PARALLEL_CAPTURE_FAILED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !failed.iter().any(|known| known == key) {
+        failed.push(key.to_string());
+    }
+}
+
+pub(super) fn retries_serially(
+    serial_capture: bool,
+    run_rgb: bool,
+    run_ir: bool,
+    reason: &str,
+) -> bool {
+    !serial_capture && run_rgb && run_ir && !reason.contains("is not connected")
+}
+
 pub(super) fn ir_waits_for_rgb(run_rgb: bool, serial_capture: bool) -> bool {
     run_rgb && serial_capture
 }
@@ -165,6 +193,17 @@ pub(super) fn hybrid_auth_passed(
         (true, false) => rgb_success,
         (false, true) => ir_success,
         (false, false) => false,
+    }
+}
+
+pub(super) fn rgb_status_for_policy(
+    status: CaptureStatus,
+    faceless_for: Duration,
+) -> CaptureStatus {
+    if status == CaptureStatus::NoFace && faceless_for >= VERIFY_RGB_FACELESS_GRACE {
+        CaptureStatus::TooDark
+    } else {
+        status
     }
 }
 
@@ -461,12 +500,16 @@ impl AuthDaemon {
         let mut rx =
             replace_claim_task(&self.claim_state, &self.active_cancel, claim.epoch).await?;
         let config = self.settings.for_run(&mut rx).await?;
-        let lid_wait = tokio::select! {
+        let (lid_wait, active_session) = tokio::select! {
             biased;
             _ = &mut rx => return Err(fdo::Error::Failed("采集已取消".into())),
             result = async {
                 self.ensure_auth_not_aborted(&header, &config.auth, elevating_uid).await?;
-                self.lid_closed_wait(config.auth.abort_if_lid_closed).await
+                let (lid, session) = tokio::join!(
+                    self.lid_closed_wait(config.auth.abort_if_lid_closed),
+                    active_session(),
+                );
+                Ok::<_, fdo::Error>((lid?, session))
             } => result?,
         };
         let mut sleeping = self.sleeping.clone();
@@ -480,14 +523,12 @@ impl AuthDaemon {
         let signal_destination = Self::signal_destination(&claim.sender)?;
 
         let sessions = self.capture_models(&config)?;
-        let detector_arc = sessions.rgb.detector;
-        let recognizer_rgb_arc = sessions.rgb.recognizer;
+        let rgb_models = sessions.rgb;
         let ir_models = sessions.ir;
         let liveness_arc = self.liveness.clone();
         let db_arc = self.db.clone();
         let rgb_threshold = config.security.rgb_threshold();
         let ir_threshold = config.security.ir_threshold();
-        let active_session = active_session().await;
         let surface = Self::classify_surface(pam_service.as_deref(), active_session.as_ref());
         let lock_elapsed_ms = self.lock_elapsed_ms(active_session.as_ref()).await;
         let delay = Duration::from_millis(config.auth.start_delay_after_lock_ms(
@@ -563,6 +604,7 @@ impl AuthDaemon {
         let duress_lockout = self.duress_lockout.clone();
         let duress_locked = duress_lockout.is_locked(&username);
         let camera_lease = self.camera_lease.clone();
+        let warm_ir = self.warm_ir.clone();
         let conn = ctxt.connection().clone();
         let path = ctxt.path().to_owned();
 
@@ -760,7 +802,8 @@ impl AuthDaemon {
                 let rgb_device = system.sources.rgb.clone();
                 let ir_device = system.sources.ir.clone();
                 let ir_node = system.sources.ir_node.clone();
-                let serial_capture = system.sources.serial_capture;
+                let parallel_key = format!("{rgb_device:?}|{ir_device}");
+                let serial_capture = system.sources.serial_capture || parallel_capture_failed(&parallel_key);
                 let emitter_enabled = system.cameras.emitter_enabled;
                 let mut system_config: Config = (*config).clone();
                 system_config.cameras = system.cameras.clone();
@@ -800,8 +843,21 @@ impl AuthDaemon {
                 // letting single-function UVC devices (e.g. Logitech Brio) run hybrid verify.
                 let rgb_phase_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
+                let mut prewarmed_ir = warm_ir
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .map(|slot| slot.camera);
+                if (!run_ir || ir_waits_for_rgb(run_rgb, serial_capture))
+                    && let Some(stale) = prewarmed_ir.take()
+                {
+                    let _ = tokio::task::spawn_blocking(move || drop(stale)).await;
+                }
+
                 let mut rgb_thread = None;
-                if run_rgb {
+                if let Some(rgb_models) = rgb_models.clone().filter(|_| run_rgb) {
+                    let detector_arc = rgb_models.detector;
+                    let recognizer_rgb_arc = rgb_models.recognizer;
                     let stop_clone = stop_flag.clone();
                     let tx = result_tx.clone();
                     let detector_arc = detector_arc.clone();
@@ -1130,10 +1186,11 @@ impl AuthDaemon {
                             let _ = tx.blocking_send(VerifyMsg::Diagnostic(message.to_owned()));
                         }
 
-                        let mut cam = match Camera::open_ir_privileged(
+                        let mut cam = match Camera::open_ir_privileged_with_prewarm(
                             &ir_device_clone,
                             config_clone.cameras.ir_frame_size(),
                             config_clone.cameras.ir_bridge_source(),
+                            prewarmed_ir,
                         ) {
                             Ok(c) => c,
                             Err(e) => {
@@ -1156,20 +1213,27 @@ impl AuthDaemon {
                         let mut attention = AttentionTracker::default();
                         let mut attention_blocked = false;
 
-                        while let Some(frame) = cam.next_interruptible(&stop_clone) {
+                        while let Some(sample) = cam.next_ir_sample_interruptible(
+                            &stop_clone,
+                            dark_gate.min_lit_luma(),
+                        ) {
                             if stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
                             }
                             emitter.stream_started();
 
-                            let (frame_kind, luma) = dark_gate.classify_with_luma(&frame);
+                            let (luma, frame_opt) = match sample {
+                                IrSample::Lit { frame, luma } => (luma, Some(frame)),
+                                IrSample::Dark { luma } => (luma, None),
+                            };
+                            let frame_kind = dark_gate.classify_luma(luma);
                             tracing::debug!(
                                 mean_luma = luma,
                                 threshold = config_clone.cameras.dark_luma_threshold,
                                 ?frame_kind,
                                 "红外画面曝光"
                             );
-                            match frame_kind {
+                            let frame = match frame_kind {
                                 IrFrameKind::Lit => {
                                     if !logged_lit_luma {
                                         let message = format!(
@@ -1178,6 +1242,10 @@ impl AuthDaemon {
                                         info!("{message}");
                                         let _ = tx.blocking_send(VerifyMsg::Diagnostic(message));
                                         logged_lit_luma = true;
+                                    }
+                                    match frame_opt {
+                                        Some(frame) => frame,
+                                        None => continue,
                                     }
                                 }
                                 // A gap between emitter strobes, not a fault, so drop it silently.
@@ -1194,7 +1262,7 @@ impl AuthDaemon {
                                     let _ = tx.try_send(VerifyMsg::Status(Spectrum::Ir, CaptureStatus::TooDark, None, cam.fps()));
                                     continue;
                                 }
-                            }
+                            };
 
                             let frame = checker.orient(frame);
                             let (status, embed_opt) = {
@@ -1350,10 +1418,12 @@ impl AuthDaemon {
                 let mut last_emitted_status: Option<CaptureStatus> = None;
                 let mut suspended = false;
                 let mut fallback_reason: Option<String> = None;
+                let mut serial_retry = false;
                 let mut face_seen = false;
                 let mut rgb_status = CaptureStatus::Unused;
                 let mut ir_status = CaptureStatus::Unused;
                 let mut rgb_attempted = false;
+                let mut rgb_faceless_since: Option<Instant> = None;
                 let mut dark_since: Option<Instant> = None;
                 let mut last_face_at = Instant::now();
                 let mut last_usable_at = Instant::now();
@@ -1397,7 +1467,10 @@ impl AuthDaemon {
                             run_rgb,
                             run_ir,
                             rgb_attempted,
-                            rgb_status,
+                            rgb_status_for_policy(
+                                rgb_status,
+                                rgb_faceless_since.map_or(Duration::ZERO, |since| since.elapsed()),
+                            ),
                             rgb_success_embed.is_some(),
                             ir_success_embed.is_some(),
                         ) {
@@ -1463,6 +1536,11 @@ impl AuthDaemon {
                                         Spectrum::Rgb => {
                                             rgb_status = status;
                                             rgb_attempted = true;
+                                            rgb_faceless_since = if status.indicates_face() {
+                                                None
+                                            } else {
+                                                Some(rgb_faceless_since.unwrap_or_else(Instant::now))
+                                            };
                                             if let Some(embed) = embed_opt {
                                                 rgb_latest_embed = Some(embed);
                                             }
@@ -1585,6 +1663,15 @@ impl AuthDaemon {
                                         let _ = Self::verify_diagnostic(&ctxt, ATTENTION_HELD_DIAGNOSTIC).await;
                                     }
                                 }
+                                VerifyMsg::Unavailable(spectrum, reason)
+                                    if retries_serially(serial_capture, run_rgb, run_ir, &reason) =>
+                                {
+                                    warn!(?spectrum, "VerifyStart: {reason}; retrying with one camera at a time");
+                                    remember_parallel_capture_failure(&parallel_key);
+                                    stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    serial_retry = true;
+                                    break;
+                                }
                                 VerifyMsg::Unavailable(Spectrum::Rgb, reason)
                                     if run_rgb && ir_continues_without_rgb(&hybrid_policy, run_ir) =>
                                 {
@@ -1645,6 +1732,10 @@ impl AuthDaemon {
                 })
                 .await;
 
+                if serial_retry {
+                    delay = Duration::ZERO;
+                    continue;
+                }
                 if let Some(reason) = fallback_reason {
                     system_index += 1;
                     info!(camera_system = system_index, "VerifyStart：{reason}；正在尝试下一组摄像头");
@@ -1871,6 +1962,13 @@ mod tests {
         assert!(RgbWarmupGate::WARMUP + VERIFY_TOO_DARK_TIMEOUT < VERIFY_NO_FACE_TIMEOUT);
     }
 
+    #[test]
+    fn a_faceless_rgb_camera_hands_over_to_ir_before_the_no_face_deadline() {
+        use super::{RgbWarmupGate, VERIFY_NO_FACE_TIMEOUT, VERIFY_RGB_FACELESS_GRACE};
+
+        assert!(RgbWarmupGate::WARMUP + VERIFY_RGB_FACELESS_GRACE < VERIFY_NO_FACE_TIMEOUT);
+    }
+
     // A backstop that fired first would report a timeout for a run the daemon had already decided.
     #[test]
     fn every_daemon_deadline_lands_inside_the_client_backstop() {
@@ -2021,6 +2119,37 @@ mod tests {
     fn independent_camera_functions_capture_both_spectra_at_once() {
         assert!(!ir_waits_for_rgb(true, false));
         assert!(!rgb_yields_camera_on_budget(true, false));
+    }
+
+    #[test]
+    fn a_parallel_stream_failure_retries_one_camera_at_a_time() {
+        let busy =
+            "IR Camera open error: The camera is already in use by another program (/dev/video2)";
+        assert!(retries_serially(false, true, true, busy));
+        assert!(retries_serially(
+            false,
+            true,
+            true,
+            "IR camera stream stopped unexpectedly"
+        ));
+        assert!(!retries_serially(true, true, true, busy));
+        assert!(!retries_serially(false, true, false, busy));
+        assert!(!retries_serially(
+            false,
+            true,
+            true,
+            "RGB Camera open error: camera \"usb:1:2\" is not connected"
+        ));
+    }
+
+    #[test]
+    fn a_failed_parallel_pair_stays_serial() {
+        let key = "test-pair|/dev/video9";
+        assert!(!parallel_capture_failed(key));
+        remember_parallel_capture_failure(key);
+        remember_parallel_capture_failure(key);
+        assert!(parallel_capture_failed(key));
+        assert!(!parallel_capture_failed("other-pair|/dev/video9"));
     }
 
     #[test]
@@ -2248,6 +2377,70 @@ mod tests {
             CaptureStatus::Usable,
             false,
             true
+        ));
+    }
+
+    #[test]
+    fn rgb_that_stays_faceless_counts_as_too_dark() {
+        use super::VERIFY_RGB_FACELESS_GRACE;
+        use std::time::Duration;
+
+        let short = VERIFY_RGB_FACELESS_GRACE - Duration::from_millis(1);
+        assert_eq!(
+            rgb_status_for_policy(CaptureStatus::NoFace, Duration::ZERO),
+            CaptureStatus::NoFace
+        );
+        assert_eq!(
+            rgb_status_for_policy(CaptureStatus::NoFace, short),
+            CaptureStatus::NoFace
+        );
+        assert_eq!(
+            rgb_status_for_policy(CaptureStatus::NoFace, VERIFY_RGB_FACELESS_GRACE),
+            CaptureStatus::TooDark
+        );
+        for status in [
+            CaptureStatus::Usable,
+            CaptureStatus::Ready,
+            CaptureStatus::Clipped,
+            CaptureStatus::NotCentered,
+            CaptureStatus::Unused,
+        ] {
+            assert_eq!(
+                rgb_status_for_policy(status, Duration::from_secs(60)),
+                status,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_policy_accepts_ir_alone_once_rgb_stays_faceless() {
+        use super::VERIFY_RGB_FACELESS_GRACE;
+        use std::time::Duration;
+
+        let faceless = rgb_status_for_policy(CaptureStatus::NoFace, VERIFY_RGB_FACELESS_GRACE);
+        let fresh = rgb_status_for_policy(CaptureStatus::NoFace, Duration::ZERO);
+        let unmatched_face = rgb_status_for_policy(CaptureStatus::Usable, Duration::from_secs(60));
+        for policy in ["fallback_on_dark", "default", ""] {
+            assert!(
+                hybrid_auth_passed(policy, true, true, true, faceless, false, true),
+                "{policy}"
+            );
+            assert!(
+                !hybrid_auth_passed(policy, true, true, true, fresh, false, true),
+                "{policy}"
+            );
+            assert!(
+                !hybrid_auth_passed(policy, true, true, true, unmatched_face, false, true),
+                "{policy}"
+            );
+            assert!(
+                !hybrid_auth_passed(policy, true, true, true, faceless, false, false),
+                "{policy}"
+            );
+        }
+        assert!(!hybrid_auth_passed(
+            "and", true, true, true, faceless, false, true
         ));
     }
 

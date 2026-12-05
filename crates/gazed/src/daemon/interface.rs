@@ -337,8 +337,7 @@ impl AuthDaemon {
             replace_claim_task(&self.claim_state, &self.active_cancel, claim.epoch).await?;
         let config = self.settings.for_run(&mut rx).await?;
         let sessions = self.capture_models(&config)?;
-        let detector_arc = sessions.rgb.detector;
-        let recognizer_rgb_arc = sessions.rgb.recognizer;
+        let rgb_models = sessions.rgb;
         let ir_models = sessions.ir;
         let Some(cameras) = config
             .cameras
@@ -361,6 +360,7 @@ impl AuthDaemon {
         let path = ctxt.path().to_owned();
         let claim_state = self.claim_state.clone();
         let camera_lease = self.camera_lease.clone();
+        let warm_ir = self.warm_ir.clone();
 
         self.rt_handle.spawn(async move {
             let ctxt = match SignalEmitter::new(&conn, path) {
@@ -409,6 +409,7 @@ impl AuthDaemon {
                 let _ = Self::enroll_status(&ctxt, &face_name, 0, 5, true, EnrollPrompt::Cancelled, -1.0).await;
                 return;
             }
+            clear_warm_ir(&warm_ir);
 
             info!(
                 "开始录入：为 {} 采集人脸，目标：{}，采集 RGB：{}，采集红外：{}",
@@ -435,7 +436,9 @@ impl AuthDaemon {
             let step_signal = Arc::new(StepSignal::default());
 
             let mut rgb_thread = None;
-            if run_rgb {
+            if let Some(rgb_models) = rgb_models.filter(|_| run_rgb) {
+                let detector_arc = rgb_models.detector;
+                let recognizer_rgb_arc = rgb_models.recognizer;
                 let stop_clone = stop_flag.clone();
                 let tx = enroll_tx.clone();
                 let detector_arc = detector_arc.clone();

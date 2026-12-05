@@ -31,7 +31,9 @@ use gaze_core::desktop::{
     gdm_greeter_dconf_source,
 };
 use gaze_core::ir::led::IrLed;
-use gaze_vision::camera::{Camera, CameraKind, resolve_configured_sources};
+use gaze_vision::camera::{
+    Camera, CameraKind, IrSample, PrewarmedIrCamera, resolve_configured_sources,
+};
 use gaze_vision::detect::FaceDetector;
 use gaze_vision::face::{
     EnrollmentPoseStability, FaceChecker, IrDarkFrameGate, IrFrameKind, RgbFrameKind,
@@ -59,6 +61,7 @@ const GDM_DCONF_OVERRIDE_CONTENT: &str =
     "[org/gnome/shell/extensions/gaze]\nenable-face-authentication=true\n";
 const CLAIM_TIMEOUT_SECS: u64 = 300;
 const VERIFY_TOO_DARK_TIMEOUT: Duration = Duration::from_secs(1);
+const VERIFY_RGB_FACELESS_GRACE: Duration = Duration::from_millis(500);
 const DURESS_LOCKED_DIAGNOSTIC: &str =
     "收到胁迫信号后，人脸认证已锁定。请使用密码登录，或运行 `gaze duress --clear`。";
 const LID_CLOSED_DIAGNOSTIC: &str = "笔记本盖已合上，已跳过人脸认证。";
@@ -110,6 +113,29 @@ pub type PamInternalSets =
 
 /// Held through capture-thread teardown.
 pub type CameraLease = Arc<Mutex<()>>;
+
+pub(super) const WARM_IR_TTL: Duration = Duration::from_millis(4000);
+
+pub struct WarmIrSlot {
+    pub camera: PrewarmedIrCamera,
+    pub generation: u64,
+}
+
+pub type WarmIrHandle = Arc<std::sync::Mutex<Option<WarmIrSlot>>>;
+
+static WARM_IR_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub fn clear_warm_ir(warm_ir: &WarmIrHandle) {
+    WARM_IR_EPOCH.fetch_add(1, Ordering::SeqCst);
+    let stale = warm_ir.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(slot) = stale {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || drop(slot));
+        } else {
+            drop(slot);
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum CameraLeaseError {
@@ -449,8 +475,16 @@ impl CaptureModels {
 
 #[derive(Clone)]
 pub struct ModelSessions {
-    pub rgb: CaptureModels,
+    pub rgb: Option<CaptureModels>,
     pub ir: Option<CaptureModels>,
+}
+
+pub(crate) fn rgb_models_needed(config: &Config) -> bool {
+    config.cameras.has_rgb()
+}
+
+pub(crate) fn rgb_liveness_needed(config: &Config) -> bool {
+    config.liveness.enabled && rgb_models_needed(config)
 }
 
 fn ir_models_needed(config: &Config) -> bool {
@@ -464,8 +498,14 @@ impl ModelSessions {
         config: &Config,
     ) -> anyhow::Result<Self> {
         Ok(Self {
-            rgb: CaptureModels::load(detector, recognizer, &config.inference)
-                .context("RGB 模型加载失败")?,
+            rgb: if rgb_models_needed(config) {
+                Some(
+                    CaptureModels::load(detector, recognizer, &config.inference)
+                        .context("RGB 模型加载失败")?,
+                )
+            } else {
+                None
+            },
             ir: if ir_models_needed(config) {
                 Some(
                     CaptureModels::load(detector, recognizer, &config.inference)
@@ -493,6 +533,7 @@ pub struct AuthDaemon {
     pub resume_pending: Arc<AtomicBool>,
     pub resume_seen: Arc<AtomicBool>,
     pub sleeping: tokio::sync::watch::Receiver<bool>,
+    pub warm_ir: WarmIrHandle,
     pub lock_epochs: LockEpochs,
     pub benchmark_running: Arc<AtomicBool>,
     pub rt_handle: tokio::runtime::Handle,
@@ -506,6 +547,11 @@ impl AuthDaemon {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
+        if rgb_models_needed(config) && models.rgb.is_none() {
+            return Err(fdo::Error::Failed(
+                "RGB camera is configured but its models are unavailable".into(),
+            ));
+        }
         if ir_models_needed(config) && models.ir.is_none() {
             return Err(fdo::Error::Failed(
                 "已配置红外摄像头，但相关模型不可用".into(),
@@ -593,8 +639,7 @@ mod tests {
         assert!(ModelSessions::load(&model, &model, &Config::default()).is_err());
     }
 
-    #[test]
-    fn rgb_only_skips_ir_and_dual_spectrum_uses_independent_sessions() {
+    fn identity_model() -> (tempfile::TempDir, gaze_vision::inference::ModelFile) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("identity.onnx");
         let identity = [
@@ -606,14 +651,34 @@ mod tests {
         ];
         std::fs::write(&path, identity).unwrap();
         let model = gaze_vision::inference::ModelFile::verify(path, None).unwrap();
+        (directory, model)
+    }
+
+    #[test]
+    fn rgb_only_skips_ir_and_dual_spectrum_uses_independent_sessions() {
+        let (_directory, model) = identity_model();
         let mut config = Config::default();
         let rgb_only = ModelSessions::load(&model, &model, &config).unwrap();
+        assert!(rgb_only.rgb.is_some());
         assert!(rgb_only.ir.is_none());
         config.cameras.ir = "/dev/video2".into();
         let dual = ModelSessions::load(&model, &model, &config).unwrap();
+        let rgb = dual.rgb.as_ref().unwrap();
         let ir = dual.ir.as_ref().unwrap();
-        assert!(!Arc::ptr_eq(&dual.rgb.detector, &ir.detector));
-        assert!(!Arc::ptr_eq(&dual.rgb.recognizer, &ir.recognizer));
+        assert!(!Arc::ptr_eq(&rgb.detector, &ir.detector));
+        assert!(!Arc::ptr_eq(&rgb.recognizer, &ir.recognizer));
+    }
+
+    #[test]
+    fn ir_only_skips_rgb_sessions() {
+        let (_directory, model) = identity_model();
+        let mut config = Config::default();
+        config.cameras.rgb = "".into();
+        config.cameras.ir = "/dev/video2".into();
+        let ir_only = ModelSessions::load(&model, &model, &config).unwrap();
+        assert!(ir_only.rgb.is_none());
+        assert!(ir_only.ir.is_some());
+        assert!(!rgb_liveness_needed(&config));
     }
 
     #[tokio::test]

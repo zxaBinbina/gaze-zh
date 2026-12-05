@@ -49,9 +49,9 @@ rgb = "primary"
 # ir_frame_height = 340
 # 平均亮度（0–255）低于此值的画面会被判定为过暗。
 dark_luma_threshold = 20
-# 混合认证时同时采集 RGB 和红外。never（默认）先 RGB 后红外，兼容所有摄像头；
-# auto 仅在两个传感器为独立硬件功能时并行；always 强制并行。需要设置 ir。
-# parallel_capture = "never"
+# 混合认证时同时采集 RGB 和红外。auto（默认）仅在两个传感器为独立硬件功能时并行；
+# never 先 RGB 后红外，兼容所有摄像头；always 强制并行。需要设置 ir。
+# parallel_capture = "auto"
 # 使用自动旋转传感器（iio-sensor-proxy）将二合一设备竖持或倒置时的画面转正。
 # 没有传感器的设备不受影响。
 auto_rotate = true

@@ -19,6 +19,8 @@ A successful update cancels active capture and waits for its threads to stop bef
 publishing the new settings and models. Failed preparation leaves the current run alone.
 Manual file edits, including `[duress]`, take effect after `sudo systemctl restart gazed`;
 the running daemon keeps its applied configuration if the file is edited or removed.
+Until you restart it, the GUI and `gaze config` refuse to save, so they cannot
+overwrite your edits with the settings the daemon is still running.
 
 ::: tip Editing config requires admin privileges
 The daemon requires authorization before saving changes. `gaze config` prompts
@@ -43,7 +45,7 @@ rgb = "primary"
 # emitter_enabled = false   # drive the IR emitter (requires ir)
 # ir_frame_width = 340      # force the IR resolution; set with ir_frame_height (requires ir)
 # ir_frame_height = 340
-# parallel_capture = "never" # "never", "auto", or "always" (requires ir)
+# parallel_capture = "auto"  # "never", "auto", or "always" (requires ir)
 dark_luma_threshold = 20
 auto_rotate = true          # turn frames upright on 2-in-1s in tablet mode
 
@@ -93,10 +95,12 @@ Gaze always loads its `.onnx` models through ONNX Runtime. Cached models are
 checksum-verified; corrupt files trigger a fresh download, and replacements are
 published atomically after verification.
 
-RGB and IR use separate detector sessions. IR detector and recognizer sessions are
-loaded only when `cameras.ir` is configured. Each ONNX Runtime session uses at most
-two intra-op threads, sequential graph execution, and no thread-pool spinning;
-accelerator providers may manage additional threads of their own.
+RGB and IR use separate detector sessions. RGB detector, recognizer, and
+liveness sessions are loaded only when an RGB camera is configured, and IR
+detector and recognizer sessions only when an IR camera is configured. All
+ONNX Runtime sessions share one thread pool of up to four intra-op threads,
+with sequential graph execution and no thread-pool spinning; accelerator
+providers may manage additional threads of their own.
 
 The default uses the ONNX Runtime CPU execution provider:
 
@@ -180,7 +184,7 @@ RGB and IR similarity thresholds are independent for the custom level. The legac
 
 Supported policies:
 - `or`: auth succeeds if either RGB or IR matches.
-- `fallback_on_dark`: requires both, unless RGB is too dark (below `dark_luma_threshold`), in which case only IR is required.
+- `fallback_on_dark`: requires both, unless RGB is too dark (below `dark_luma_threshold`) or finds no face for half a second, in which case only IR is required.
 - `and`: auth succeeds only if both RGB and IR match.
 - `default`: a synonym for `fallback_on_dark`. It does not resolve to the policy
   the table above lists for the active level.
@@ -194,6 +198,12 @@ was captured and measured as too dark, or when the RGB camera cannot be used,
 for example because a video call already holds it. In that case Gaze logs the
 camera error and keeps going with IR instead of falling back to your password.
 `and` still fails, since it always needs both spectra.
+
+RGB that finds no face at all for a second counts as too dark too. Some cameras,
+such as libcamera sources on Intel IPU6 laptops, raise their gain in a dark room
+until the noise is brighter than `dark_luma_threshold`, so the frame never
+measures as dark. If RGB sees a face that does not match, IR alone is still not
+enough.
 
 ## Select a camera source
 
@@ -500,20 +510,22 @@ them untouched; restart with `sudo systemctl restart gazed` after editing.
 
 ### Parallel RGB + IR capture
 
-By default, verification captures the two cameras one at a time (RGB, then IR). Capturing sequentially rather than concurrently lets single-function webcams that cannot stream their RGB and IR sensors at once (for example the Logitech BRIO 4K, `046d:085e`) still use hybrid authentication, at the cost of latency: with `hybrid_policy = "and"` both spectra always run, so the two capture phases add up.
+By default (`parallel_capture = "auto"`), verification captures RGB and IR at the same time when they are separate hardware functions, and one at a time (RGB, then IR) when they share one. Capturing sequentially lets single-function webcams that cannot stream their RGB and IR sensors at once (for example the Logitech BRIO 4K, `046d:085e`) still use hybrid authentication, at the cost of latency: the two capture phases add up.
 
-If your camera can stream both sensors at once, `parallel_capture` restores the concurrent behavior:
+If a parallel attempt loses a camera stream anyway, gazed retries that attempt one camera at a time and keeps that camera pair serial until it restarts. To always capture serially:
 
 ```toml
 [cameras]
 ir = "/dev/video2"
-parallel_capture = "auto"
+parallel_capture = "never"
 ```
+
+Before this default changed, every save by `gaze config` or the GUI wrote `parallel_capture = "never"`. Gaze therefore changes `"never"` to `"auto"` once in a config with no top-level `version` key, and writes `version = 1` so a later `"never"` stays. If you had chosen `never` on purpose, set it again after upgrading.
 
 | Value | Behavior |
 | --- | --- |
-| `never` (default) | Always capture RGB, then IR. Works on every camera. |
-| `auto` | Capture in parallel only when RGB and IR are separate hardware functions. |
+| `never` | Always capture RGB, then IR. Works on every camera. |
+| `auto` (default) | Capture in parallel only when RGB and IR are separate hardware functions. |
 | `always` | Always capture in parallel. Choose this only after confirming your camera supports simultaneous streaming. |
 
 `auto` resolves each configured source to its `/dev/video*` node and compares the hardware function behind it (for USB cameras, the sysfs USB interface the node hangs off). Two nodes on the same function are substreams of one device that only streams one mode at a time, so they stay serial even though their node numbers differ. This is the BRIO case, where `/dev/video0` and `/dev/video2` share a single UVC function.
@@ -526,8 +538,8 @@ Some Windows Hello webcams expose their RGB and IR sensors through one USB Video
 Class function and cannot stream both at once. Enrollment still works because it
 captures only short bursts, but parallel RGB+IR verification can drop the IR
 stream mid-loop (`IR camera stream stopped unexpectedly`) and fall back to your
-password. If this happens after you enable `parallel_capture`, switch it back to
-`never`. Enrollment always captures from one camera at a time, regardless of
+password. gazed retries such an attempt one camera at a time; if it keeps
+happening, set `parallel_capture` to `never`. Enrollment always captures from one camera at a time, regardless of
 this setting.
 
 The Logitech BRIO 4K (`046d:085e`) is a known example. That's the original BRIO, not the newer Brio 300/500/100, which use different product IDs.

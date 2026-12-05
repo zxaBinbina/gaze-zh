@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 Gundu Labs
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+version = 1
+
+[[annotations]]
+path = [
+  "**/*.json",
+  "*.lock",
+  "**/po/*.po",
+  "docs/public/CNAME",
+  "packaging/authselect/custom/gaze/README",
+  "packaging/authselect/custom/gaze/REQUIREMENTS",
+  "packaging/pam/gaze",
+  "packaging/pam/gaze-retry",
+  "packaging/pam/gaze-simultaneous",
+]
+SPDX-FileCopyrightText = "2026 Gundu Labs"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Chinese-branch files: release notes, the localized PAM patch series, the Chinese
+# packaging scripts and the distro PAM/desktop snapshots used by the KDE harnesses.
+[[annotations]]
+path = [
+  "docs/releases/**",
+  "docs/krdp-fix.md",
+  "patches/**",
+  "scripts/build-combined-rpm.py",
+  "scripts/build-krdp-fix.py",
+  "scripts/build-ui-rpms.py",
+  "scripts/tests/test_krdp_launcher.py",
+  "scripts/fixtures/**",
+  "packaging/krdp-fix/90-gaze-krdp-fix.conf",
+  "packaging/krdp-fix/gaze-krdp-server",
+  "packaging/krdp-fix/refresh-user-services.sh",
+]
+SPDX-FileCopyrightText = "2026 Gundu Labs"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Vendored KRDP tree for the Fedora KDE package; upstream ships its own LICENSES here.
+[[annotations]]
+path = [
+  "third_party/krdp/**",
+]
+SPDX-FileCopyrightText = "2026 KDE Contributors"
+SPDX-License-Identifier = "LGPL-2.0-or-later"

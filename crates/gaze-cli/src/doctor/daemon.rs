@@ -156,8 +156,11 @@ pub(super) async fn read_daemon_config(
 /// Whether `gazed` currently owns its well-known name, retrying for `ready_wait` so a
 /// daemon still downloading models is not mistaken for one that will never appear.
 /// Connecting to the system bus succeeds regardless, so only this distinguishes the two.
-pub(super) async fn gaze_name_has_owner(proxy: &GazeProxy<'_>, ready_wait: Duration) -> bool {
-    let Ok(dbus) = zbus::fdo::DBusProxy::new(proxy.inner().connection()).await else {
+pub(super) async fn gaze_name_has_owner(
+    connection: &zbus::Connection,
+    ready_wait: Duration,
+) -> bool {
+    let Ok(dbus) = zbus::fdo::DBusProxy::new(connection).await else {
         return false;
     };
     let Ok(name) = zbus::names::BusName::try_from(GAZE_BUS_NAME) else {
@@ -181,29 +184,28 @@ pub(super) struct Daemon {
 }
 
 pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
-    let proxy = match tokio::time::timeout(DAEMON_TIMEOUT, gaze_core::dbus::connect_gaze()).await {
-        Ok(Ok(proxy)) => proxy,
-        Ok(Err(err)) => {
-            report.error(
-                "DBus",
-                format!("无法连接系统总线：{err}"),
-                "运行 `systemctl status dbus`，确认系统总线套接字存在。",
-            );
-            return None;
-        }
-        Err(_) => {
-            report.error(
-                "DBus",
-                "连接系统总线超时",
-                "运行 `systemctl status dbus`，确认系统总线套接字存在。",
-            );
-            return None;
-        }
-    };
+    let connection =
+        match tokio::time::timeout(DAEMON_TIMEOUT, gaze_core::dbus::connect_system_bus()).await {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(err)) => {
+                report.error(
+                    "DBus",
+                    format!("无法连接系统总线：{err}"),
+                    "运行 `systemctl status dbus`，确认系统总线套接字存在。",
+                );
+                return None;
+            }
+            Err(_) => {
+                report.error(
+                    "DBus",
+                    "连接系统总线超时",
+                    "运行 `systemctl status dbus`，确认系统总线套接字存在。",
+                );
+                return None;
+            }
+        };
 
-    let unit_state = gaze_core::dbus::gazed_unit_state_on(proxy.inner().connection())
-        .await
-        .ok();
+    let unit_state = gaze_core::dbus::gazed_unit_state_on(&connection).await.ok();
     let daemon_starting = unit_state == Some(gaze_core::dbus::DaemonState::Starting);
     let ready_wait = if daemon_starting {
         DAEMON_READY_TIMEOUT
@@ -212,14 +214,12 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
     };
 
     let name_wait_started = Instant::now();
-    let name_owned = gaze_name_has_owner(&proxy, ready_wait).await;
+    let name_owned = gaze_name_has_owner(&connection, ready_wait).await;
     // `gazed` downloads models before claiming its name. Once it is on the bus,
     // the remaining budget is enough for the config call; do not apply it twice.
     let ready_wait = ready_wait.saturating_sub(name_wait_started.elapsed());
 
-    if name_owned {
-        report.pass("DBus", "gazed 已在系统总线上注册 com.gundulabs.Gaze");
-    } else {
+    if !name_owned {
         // Later calls would fail with the same "not activatable" error. Report the cause
         // once rather than repeating it as separate camera and enrollment faults.
         let (message, fix) = if daemon_starting && gaze_core::cpu::supports_inference() {
@@ -228,11 +228,52 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
                 "等待首次模型下载完成，再运行 `gaze doctor`。".to_string(),
             )
         } else {
-            gaze_core::dbus::daemon_unavailable_hint(proxy.inner().connection()).await
+            gaze_core::dbus::daemon_unavailable_hint(&connection).await
         };
         report.error("DBus", message, fix);
         return None;
     }
+
+    let proxy = match tokio::time::timeout(
+        DAEMON_TIMEOUT,
+        gaze_core::dbus::trusted_gaze_proxy_on(&connection),
+    )
+    .await
+    {
+        Ok(Ok(proxy)) => proxy,
+        Ok(Err(err)) if dbus_is_access_denied(&err) => {
+            report.error(
+                "DBus",
+                format!(
+                    "com.gundulabs.Gaze 并非由 root 拥有：{}",
+                    dbus_error_message(&err)
+                ),
+                "停止占用 com.gundulabs.Gaze 的进程，然后运行 `sudo systemctl restart gazed`。",
+            );
+            return None;
+        }
+        Ok(Err(err)) if dbus_is_not_activatable(&err) => {
+            report.error(
+                "DBus",
+                "诊断连接过程中 gazed 离开了系统总线",
+                "运行 `journalctl -u gazed -n 100 --no-pager` 查看退出原因。",
+            );
+            return None;
+        }
+        Ok(Err(err)) => {
+            report.error(
+                "DBus",
+                format!("无法连接 gazed：{}", dbus_error_message(&err)),
+                "重启 gazed 并查看日志。",
+            );
+            return None;
+        }
+        Err(_) => {
+            report.error("DBus", "连接 gazed 超时", "重启 gazed 并查看日志。");
+            return None;
+        }
+    };
+    report.pass("DBus", "gazed 已在系统总线上注册 com.gundulabs.Gaze");
 
     let config = match tokio::time::timeout(
         ready_wait + DAEMON_TIMEOUT,
@@ -255,7 +296,7 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
         }
         Ok(Err(err)) if dbus_is_access_denied(&err) => {
             report.warning(
-                "Daemon",
+                "后台服务",
                 format!(
                     "gazed 正在运行，但拒绝向当前会话提供配置：{}",
                     dbus_error_message(&err)

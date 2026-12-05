@@ -179,7 +179,7 @@ impl Report {
 
         let errors = self.count(Level::Error);
         let warnings = self.count(Level::Warning);
-        out.push_str(&format!("{errors} error(s), {warnings} warning(s).\n"));
+        out.push_str(&format!("{errors} 项错误，{warnings} 项警告。\n"));
         if !full && errors == 0 && warnings == 0 {
             out.push_str("未发现设置问题。\n");
         }

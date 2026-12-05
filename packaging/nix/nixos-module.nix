@@ -146,6 +146,13 @@ in
         Plasma 登录管理器 / SDDM 登录栈的人脸认证。未预先启动生物识别服务的登录界面会在提交表单时开始认证，与指纹行为一致。除非启用 `kde.unlockKwallet` 并录入钱包凭据，否则 KWallet 仍会要求密码。此项也会写入 `plasmalogin-fingerprint`，含 plasma-login-manager!185 的登录管理器可在输入前启动它。启用前请阅读 <https://gaze.gundulabs.com/guide/kde>
       '';
 
+      loginScreenHandsFree = lib.mkEnableOption ''
+        免按键人脸认证：由携带 plasma-login-manager!185 的 Plasma 登录管理器在你输入前运行
+        `plasmalogin-fingerprint` PAM 服务。需要 {option}`services.gaze.kde.loginScreen`。
+        仅当登录管理器确实启动该服务后再启用此项：该服务存在时，Gaze 会退出由提交触发的
+        `plasmalogin` 认证栈，因此从不运行它的登录界面将完全没有可用的认证
+      '';
+
       unlockKwallet = lib.mkEnableOption ''
         KDE 人脸登录后通过 PAM 传递 KWallet 凭据。需要 {option}`services.gaze.kde.loginScreen` 和顺序 PAM 认证。还须在 Gaze 运行配置中启用 `storage.unlock_kwallet`、TPM 模板加密和活体检测，再运行 `gaze keyring --kwallet` 录入。此选项仅配置 PAM，不会录入凭据或修改安全设置。锁屏服务不会接收钱包凭据
       '';
@@ -296,7 +303,13 @@ in
   config = lib.mkIf cfg.enable (
     lib.mkMerge [
       {
-        assertions = lib.optionals cfg.kde.unlockKwallet (
+        assertions = [
+          {
+            assertion = cfg.kde.loginScreenHandsFree -> cfg.kde.loginScreen;
+            message = "services.gaze.kde.loginScreenHandsFree requires services.gaze.kde.loginScreen.";
+          }
+        ]
+        ++ lib.optionals cfg.kde.unlockKwallet (
           [
             {
               assertion = cfg.kde.loginScreen;
@@ -464,7 +477,9 @@ in
       (lib.mkIf cfg.kde.loginScreen {
         security.pam.services.plasmalogin.gaze.enable = lib.mkDefault true;
         security.pam.services.sddm.gaze.enable = lib.mkDefault true;
+      })
 
+      (lib.mkIf cfg.kde.loginScreenHandsFree {
         # Pre-submit face auth requires plasma-login-manager!185.
         # As above, run gates before Gaze because success=done ends authentication.
         security.pam.services."plasmalogin-fingerprint".text =
