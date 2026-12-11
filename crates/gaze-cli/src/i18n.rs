@@ -38,9 +38,9 @@ fn translate_command(mut command: Command) -> Command {
             };
             let arg = match arg.get_action() {
                 ArgAction::Help | ArgAction::HelpShort | ArgAction::HelpLong => {
-                    arg.help("显示帮助")
+                    arg.help("显示帮助").long_help("显示帮助")
                 }
-                ArgAction::Version => arg.help("显示版本"),
+                ArgAction::Version => arg.help("显示版本").long_help("显示版本"),
                 _ => arg,
             };
             arg.help_heading(if positional { "参数" } else { "选项" })
@@ -239,10 +239,12 @@ mod tests {
             vec!["gaze", "help"],
             vec!["gaze", "help", "config", "set"],
             vec!["gaze", "config", "help", "get"],
+            vec!["gaze", "test", "--help"],
         ] {
             let help = cmd.clone().try_get_matches_from(args).unwrap_err();
             assert_eq!(help.kind(), ErrorKind::DisplayHelp);
             assert!(help.to_string().contains("用法："));
+            assert!(!help.to_string().contains("Print help"));
         }
         let matches = cmd
             .clone()

@@ -4,9 +4,8 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 mod security;
 
@@ -38,7 +37,6 @@ pub const INFERENCE_EXECUTION_PROVIDER_LABELS: [&str; 4] =
 pub const INFERENCE_DEVICE_OPTIONS: [&str; 3] = ["cpu", "gpu", "npu"];
 pub const INFERENCE_DEVICE_LABELS: [&str; 3] = ["CPU", "GPU", "NPU"];
 pub const DEFAULT_ENROLLMENT_MIN_FACE_SIZE_RATIO: f64 = 0.25;
-static CONFIG_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub const MIN_ENROLLMENT_FACE_SIZE_RATIO: f64 = 0.10;
 pub const MAX_ENROLLMENT_FACE_SIZE_RATIO: f64 = 0.75;
 pub const DEFAULT_SECURITY_THRESHOLD: f64 = 0.4;
@@ -796,6 +794,7 @@ pub struct AuthConfig {
     pub require_confirmation_lock_screen: bool,
     pub require_confirmation_elevation: bool,
     pub require_attention: bool,
+    pub prewarm_ir_on_resume: bool,
     pub resume_grace_ms: u64,
     pub start_delay_ms: u64,
     pub start_delay_scope: String,
@@ -817,6 +816,8 @@ struct AuthConfigFile {
     require_confirmation_elevation: Option<bool>,
     #[serde(default = "default_false")]
     require_attention: bool,
+    #[serde(default = "default_false")]
+    prewarm_ir_on_resume: bool,
     #[serde(default = "default_resume_grace_ms")]
     resume_grace_ms: u64,
     #[serde(default = "default_start_delay_ms")]
@@ -846,6 +847,7 @@ impl<'de> Deserialize<'de> for AuthConfig {
                 .or(legacy)
                 .unwrap_or(true),
             require_attention: file.require_attention,
+            prewarm_ir_on_resume: file.prewarm_ir_on_resume,
             resume_grace_ms: file.resume_grace_ms,
             start_delay_ms: file.start_delay_ms,
             start_delay_scope: file.start_delay_scope,
@@ -866,6 +868,10 @@ fn default_start_delay_ms() -> u64 {
 }
 
 impl AuthConfig {
+    pub fn prewarms_ir_on_resume(&self) -> bool {
+        self.prewarm_ir_on_resume && self.resume_grace_ms == 0
+    }
+
     pub fn requires_confirmation(&self, surface: AuthSurface) -> bool {
         match surface {
             AuthSurface::Elevation => self.require_confirmation_elevation,
@@ -993,6 +999,7 @@ impl Default for AuthConfig {
             require_confirmation_lock_screen: false,
             require_confirmation_elevation: true,
             require_attention: false,
+            prewarm_ir_on_resume: false,
             resume_grace_ms: default_resume_grace_ms(),
             start_delay_ms: default_start_delay_ms(),
             start_delay_scope: default_start_delay_scope(),
@@ -1028,9 +1035,12 @@ const OPTIONAL_CONFIG_KEYS: [(&str, &str); 5] = [
     ("cameras", "fallback"),
 ];
 
-const FILE_ONLY_CONFIG_KEYS: [&str; 7] = [
+const FILE_ONLY_CONFIG_KEYS: [&str; 10] = [
+    "auth.require_attention",
+    "auth.prewarm_ir_on_resume",
     "liveness.ir_model",
     "liveness.ir_threshold",
+    "cameras.auto_rotate",
     "cameras.allow_nonphysical_rgb",
     "cameras.allow_untrusted_rgb_writers",
     "cameras.ir_source_marker",
@@ -1115,58 +1125,15 @@ pub fn unknown_config_keys(contents: &str) -> Vec<String> {
     unknown
 }
 
-struct TempFileCleanup {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl TempFileCleanup {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempFileCleanup {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 fn create_temp_config_file(
     parent: &Path,
     file_name: &str,
-) -> std::io::Result<(PathBuf, std::fs::File, TempFileCleanup)> {
-    for _ in 0..1024 {
-        let counter = CONFIG_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            counter
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
-            Ok(file) => {
-                let cleanup = TempFileCleanup::new(tmp.clone());
-                return Ok((tmp, file, cleanup));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "无法创建唯一的临时配置文件",
-    ))
+) -> std::io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix(&format!(".{file_name}."))
+        .suffix(".tmp")
+        .permissions(std::fs::Permissions::from_mode(0o600))
+        .tempfile_in(parent)
 }
 
 /// Replacement succeeded, but its directory could not be synchronized.
@@ -1201,14 +1168,13 @@ fn replace_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
         .map(|meta| meta.permissions().mode() & 0o777)
         .unwrap_or(DEFAULT_CONFIG_MODE);
 
-    let (tmp, mut file, mut cleanup) = create_temp_config_file(parent, file_name)?;
+    let mut file = create_temp_config_file(parent, file_name)?;
     file.write_all(contents.as_bytes())
         .and_then(|_| file.flush())?;
-    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)?;
-    cleanup.disarm();
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
     std::fs::File::open(parent)?.sync_all()
 }
 
@@ -1387,20 +1353,21 @@ impl Config {
             .file_name()
             .and_then(|n| n.to_str())
             .context("配置路径必须包含有效文件名")?;
-        let (tmp_path, mut file, mut cleanup) = create_temp_config_file(parent, file_name)
+        let mut file = create_temp_config_file(parent, file_name)
             .with_context(|| format!("无法为 {} 创建临时配置文件", path.display()))?;
         file.write_all(encoded.as_bytes())
             .and_then(|_| file.flush())
             .with_context(|| format!("写入配置文件失败：{}", path.display()))?;
         let target_mode = existing_mode.unwrap_or(DEFAULT_CONFIG_MODE);
-        file.set_permissions(std::fs::Permissions::from_mode(target_mode))
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(target_mode))
             .with_context(|| format!("设置权限 {target_mode:o} 失败：{}", path.display()))?;
-        file.sync_all()
+        file.as_file()
+            .sync_all()
             .with_context(|| format!("同步配置文件失败：{}", path.display()))?;
-        drop(file);
-        std::fs::rename(&tmp_path, path)
+        file.persist(path)
+            .map_err(|error| error.error)
             .with_context(|| format!("替换配置文件失败：{}", path.display()))?;
-        cleanup.disarm();
         std::fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
             .map_err(ConfigCommitUncertain)?;
@@ -1820,6 +1787,13 @@ mod tests {
         assert!(config.to_toml().unwrap().contains("[duress]"));
         assert!(config.with_key("liveness.ir_model", "true").is_err());
         assert!(config.with_key("liveness.ir_threshold", "0.6").is_err());
+        assert!(config.with_key("auth.require_attention", "true").is_err());
+        assert!(
+            config
+                .with_key("auth.prewarm_ir_on_resume", "true")
+                .is_err()
+        );
+        assert!(config.with_key("cameras.auto_rotate", "false").is_err());
         assert!(
             config
                 .with_key("cameras.allow_nonphysical_rgb", "true")
@@ -1841,37 +1815,6 @@ mod tests {
     }
     use std::fs;
     use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir {
-        path: PathBuf,
-    }
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "gaze-config-test-{}-{}-{name}",
-                std::process::id(),
-                unique
-            ));
-            fs::create_dir(&path).unwrap();
-            Self { path }
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
 
     #[test]
     fn the_highest_allowed_threshold_can_still_be_matched() {
@@ -2038,7 +1981,7 @@ mod tests {
 
     #[test]
     fn load_from_falls_back_on_a_degenerate_custom_threshold() {
-        let temp = TempDir::new("bad-threshold");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         std::fs::write(
             &path,
@@ -2068,7 +2011,7 @@ mod tests {
     #[test]
     fn load_from_migrates_legacy_max_frames() {
         // Case 1: default 40 frames migrates to 2.0s.
-        let temp = TempDir::new("legacy-max-frames-40");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         let legacy = "[liveness]\nenabled = true\nthreshold = 0.85\nmax_frames = 40\n";
         std::fs::write(&path, legacy).unwrap();
@@ -2084,7 +2027,7 @@ mod tests {
         assert!(!on_disk.contains("max_frames"));
 
         // Case 2: custom non-40 frames migrates faithfully (e.g. 25 frames -> 0.83s).
-        let temp2 = TempDir::new("legacy-max-frames-custom");
+        let temp2 = tempfile::tempdir().unwrap();
         let path2 = temp2.path().join("config.toml");
         std::fs::write(
             &path2,
@@ -2103,7 +2046,7 @@ mod tests {
 
     #[test]
     fn an_unversioned_never_becomes_auto_once() {
-        let temp = TempDir::new("legacy-parallel-never");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         let path = path.to_str().unwrap();
         std::fs::write(
@@ -2145,7 +2088,7 @@ mod tests {
 
     #[test]
     fn a_saved_config_records_its_version() {
-        let temp = TempDir::new("config-version-save");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         let path = path.to_str().unwrap();
         std::fs::write(path, "# admin notes\n[security]\nlevel = \"high\"\n").unwrap();
@@ -2218,7 +2161,7 @@ mod tests {
 
     #[test]
     fn load_from_tolerates_invalid_level_with_fallback() {
-        let temp = TempDir::new("bad-level");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         std::fs::write(&path, "[security]\nlevel = \"bogus\"\n").unwrap();
 
@@ -2304,7 +2247,7 @@ mod tests {
 
     #[test]
     fn load_from_keeps_loading_when_a_key_is_misspelled() {
-        let temp = TempDir::new("typo-key");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         std::fs::write(
             &path,
@@ -2323,7 +2266,7 @@ mod tests {
 
     #[test]
     fn load_from_honours_the_legacy_confirmation_key() {
-        let temp = TempDir::new("legacy-confirmation");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         std::fs::write(&path, "[auth]\nrequire_confirmation = true\n").unwrap();
 
@@ -2335,7 +2278,7 @@ mod tests {
 
     #[test]
     fn save_to_keeps_comments_and_file_mode() {
-        let temp = TempDir::new("preserve-comments");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         let original = include_str!("../../../../packaging/config/config.toml");
         fs::write(&path, original).unwrap();
@@ -2377,7 +2320,7 @@ mod tests {
 
     #[test]
     fn save_to_a_new_file_uses_the_packaged_mode() {
-        let temp = TempDir::new("new-config-mode");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         Config::default().save_to(path.to_str().unwrap()).unwrap();
         assert_eq!(
@@ -2388,7 +2331,7 @@ mod tests {
 
     #[test]
     fn save_to_preserves_a_tightened_mode() {
-        let temp = TempDir::new("tight-config-mode");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         fs::write(&path, "[security]\nlevel = \"medium\"\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -2418,7 +2361,7 @@ mod tests {
 
     #[test]
     fn save_to_cleans_up_after_replace_failure_and_allows_retry() {
-        let temp = TempDir::new("rename-failure-retry");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         fs::create_dir(&path).unwrap();
 
@@ -2441,7 +2384,7 @@ mod tests {
 
     #[test]
     fn atomic_replace_cleans_up_after_rename_failure_and_allows_retry() {
-        let temp = TempDir::new("atomic-rename-failure-retry");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         fs::create_dir(&path).unwrap();
 
@@ -2461,7 +2404,7 @@ mod tests {
 
     #[test]
     fn load_from_missing_file_returns_default() {
-        let temp = TempDir::new("missing");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("missing.toml");
 
         let config = Config::load_from(path.to_str().unwrap()).unwrap();
@@ -2488,7 +2431,7 @@ mod tests {
 
     #[test]
     fn save_to_and_load_from_round_trip() {
-        let temp = TempDir::new("round-trip");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         let config = Config {
             version: CONFIG_VERSION,
@@ -2527,6 +2470,7 @@ mod tests {
                 require_confirmation_lock_screen: true,
                 require_confirmation_elevation: true,
                 require_attention: false,
+                prewarm_ir_on_resume: true,
                 resume_grace_ms: 3000,
                 start_delay_ms: 1500,
                 start_delay_scope: "screen_lock".to_string(),
@@ -2701,6 +2645,8 @@ mod tests {
         assert!(!config.auth.require_confirmation_lock_screen);
         assert!(config.auth.require_confirmation_elevation);
         assert!(!config.auth.require_attention);
+        assert!(!config.auth.prewarm_ir_on_resume);
+        assert!(!config.auth.prewarms_ir_on_resume());
         assert_eq!(config.auth.start_delay_ms, 0);
         assert_eq!(config.enrollment.max_templates, 2);
         assert_eq!(
@@ -2939,6 +2885,21 @@ mod tests {
     fn callers_with_no_pam_service_are_direct() {
         assert_eq!(classify_pam_service(None), AuthSurface::Direct);
         assert_eq!(classify_pam_service(Some("")), AuthSurface::Direct);
+    }
+
+    #[test]
+    fn a_resume_grace_keeps_the_camera_off_at_wake() {
+        let auth = AuthConfig {
+            prewarm_ir_on_resume: true,
+            ..Default::default()
+        };
+        assert!(auth.prewarms_ir_on_resume());
+
+        let held = AuthConfig {
+            resume_grace_ms: 3000,
+            ..auth
+        };
+        assert!(!held.prewarms_ir_on_resume());
     }
 
     #[test]
@@ -3241,7 +3202,7 @@ level = "low""#,
 
     #[test]
     fn save_to_omits_an_unset_ir_frame_size_and_removes_a_cleared_one() {
-        let temp = TempDir::new("ir-frame-size");
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
         let path = path.to_str().unwrap();
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::fs::OpenOptions;
-use std::mem::{ManuallyDrop, size_of};
+use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -10,7 +10,7 @@ use opencv::core::Mat;
 use opencv::prelude::*;
 use tracing::{debug, warn};
 
-use super::source::{V4L2_CAP_IO_MC, V4l2Capability, VIDIOC_QUERYCAP, effective_device_caps};
+use super::source::{V4L2_CAP_IO_MC, V4l2Capability, effective_device_caps};
 use super::{CAPTURE_FRAME_HEIGHT, FramePoll};
 
 const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
@@ -35,31 +35,24 @@ const DIRECT_CAPTURE_SUPPORTED: bool = cfg!(all(
     )
 ));
 
-const fn ioc(dir: u32, kind: u8, nr: u8, size: usize) -> u32 {
-    (dir << 30) | ((size as u32) << 16) | ((kind as u32) << 8) | (nr as u32)
-}
+mod ioctl {
+    use super::*;
 
-const fn iow<T>(kind: u8, nr: u8) -> u32 {
-    ioc(1, kind, nr, size_of::<T>())
+    nix::ioctl_read!(querycap, b'V', 0, V4l2Capability);
+    nix::ioctl_readwrite!(g_fmt, b'V', 4, V4l2Format);
+    nix::ioctl_readwrite!(s_fmt, b'V', 5, V4l2Format);
+    nix::ioctl_readwrite!(reqbufs, b'V', 8, V4l2RequestBuffers);
+    nix::ioctl_readwrite!(querybuf, b'V', 9, V4l2Buffer);
+    nix::ioctl_readwrite!(qbuf, b'V', 15, V4l2Buffer);
+    nix::ioctl_readwrite!(dqbuf, b'V', 17, V4l2Buffer);
+    nix::ioctl_write_ptr!(streamon, b'V', 18, u32);
+    nix::ioctl_write_ptr!(streamoff, b'V', 19, u32);
+    nix::ioctl_readwrite!(g_parm, b'V', 21, V4l2StreamParm);
+    nix::ioctl_readwrite!(s_parm, b'V', 22, V4l2StreamParm);
+    nix::ioctl_readwrite!(cropcap, b'V', 58, V4l2CropCap);
+    nix::ioctl_readwrite!(enum_framesizes, b'V', 74, V4l2FrmSizeEnum);
+    nix::ioctl_readwrite!(enum_frameintervals, b'V', 75, V4l2FrmIvalEnum);
 }
-
-const fn iowr<T>(kind: u8, nr: u8) -> u32 {
-    ioc(3, kind, nr, size_of::<T>())
-}
-
-const VIDIOC_G_FMT: u32 = iowr::<V4l2Format>(b'V', 4);
-const VIDIOC_S_FMT: u32 = iowr::<V4l2Format>(b'V', 5);
-const VIDIOC_REQBUFS: u32 = iowr::<V4l2RequestBuffers>(b'V', 8);
-const VIDIOC_QUERYBUF: u32 = iowr::<V4l2Buffer>(b'V', 9);
-const VIDIOC_QBUF: u32 = iowr::<V4l2Buffer>(b'V', 15);
-const VIDIOC_DQBUF: u32 = iowr::<V4l2Buffer>(b'V', 17);
-const VIDIOC_STREAMON: u32 = iow::<u32>(b'V', 18);
-const VIDIOC_STREAMOFF: u32 = iow::<u32>(b'V', 19);
-const VIDIOC_G_PARM: u32 = iowr::<V4l2StreamParm>(b'V', 21);
-const VIDIOC_S_PARM: u32 = iowr::<V4l2StreamParm>(b'V', 22);
-const VIDIOC_CROPCAP: u32 = iowr::<V4l2CropCap>(b'V', 58);
-const VIDIOC_ENUM_FRAMESIZES: u32 = iowr::<V4l2FrmSizeEnum>(b'V', 74);
-const VIDIOC_ENUM_FRAMEINTERVALS: u32 = iowr::<V4l2FrmIvalEnum>(b'V', 75);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -233,15 +226,12 @@ impl Default for V4l2Buffer {
     }
 }
 
-fn xioctl<T>(fd: i32, request: u32, arg: *mut T) -> std::io::Result<()> {
+fn xioctl(mut call: impl FnMut() -> nix::Result<libc::c_int>) -> std::io::Result<()> {
     loop {
-        let ret = unsafe { libc::ioctl(fd, request as libc::Ioctl, arg) };
-        if ret != -1 {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        if err.kind() != std::io::ErrorKind::Interrupted {
-            return Err(err);
+        match call() {
+            Ok(_) => return Ok(()),
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(err) => return Err(err.into()),
         }
     }
 }
@@ -301,7 +291,7 @@ fn largest_grey_frame_size(fd: i32) -> Option<(u32, u32)> {
             pixel_format: V4L2_PIX_FMT_GREY,
             ..Default::default()
         };
-        if xioctl(fd, VIDIOC_ENUM_FRAMESIZES, &mut entry).is_err() {
+        if xioctl(|| unsafe { ioctl::enum_framesizes(fd, &mut entry) }).is_err() {
             break;
         }
         largest = largest.max(Some(frame_size_of(&entry)));
@@ -322,7 +312,7 @@ fn shortest_grey_frame_interval(fd: i32, width: u32, height: u32) -> Option<V4l2
             height,
             ..Default::default()
         };
-        if xioctl(fd, VIDIOC_ENUM_FRAMEINTERVALS, &mut entry).is_err() {
+        if xioctl(|| unsafe { ioctl::enum_frameintervals(fd, &mut entry) }).is_err() {
             break;
         }
         let interval = entry.interval[0];
@@ -359,17 +349,17 @@ fn ensure_grey_layout(
     height: usize,
     bytesperline: usize,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(width > 0 && height > 0, "Empty GREY video frame");
+    anyhow::ensure!(width > 0 && height > 0, "GREY 视频帧为空");
     anyhow::ensure!(
         bytesperline >= width,
-        "GREY bytesperline ({bytesperline}) is smaller than frame width ({width})"
+        "GREY 每行字节数（{bytesperline}）小于帧宽度（{width}）"
     );
     let required = bytesperline
         .checked_mul(height)
-        .ok_or_else(|| anyhow::anyhow!("GREY frame size overflow"))?;
+        .ok_or_else(|| anyhow::anyhow!("GREY 帧大小溢出"))?;
     anyhow::ensure!(
         src.len() >= required,
-        "GREY frame buffer ({} bytes) is smaller than declared frame ({required} bytes)",
+        "GREY 帧缓冲区（{} 字节）小于声明的帧大小（{required} 字节）",
         src.len()
     );
     Ok(())
@@ -429,10 +419,10 @@ pub(super) fn grey_to_mirrored_bgr_mat(
     let dst = mat.data_bytes_mut()?;
     let dst_row_bytes = width
         .checked_mul(3)
-        .ok_or_else(|| anyhow::anyhow!("BGR row size overflow"))?;
+        .ok_or_else(|| anyhow::anyhow!("BGR 行大小溢出"))?;
     anyhow::ensure!(
         dst.len() == dst_row_bytes * height,
-        "unexpected BGR Mat buffer size"
+        "BGR Mat 缓冲区大小异常"
     );
 
     for (y, dst_row) in dst.chunks_exact_mut(dst_row_bytes).enumerate() {
@@ -469,8 +459,8 @@ fn grey_capture_frame(
     let target_width = width
         .checked_mul(target_height)
         .map(|scaled| (scaled + height / 2) / height)
-        .ok_or_else(|| anyhow::anyhow!("GREY frame size overflow"))?;
-    anyhow::ensure!(target_width > 0, "GREY frame is too narrow to scale");
+        .ok_or_else(|| anyhow::anyhow!("GREY 帧大小溢出"))?;
+    anyhow::ensure!(target_width > 0, "GREY 帧过窄，无法缩放");
 
     let grey = unsafe {
         Mat::new_rows_cols_with_data_unsafe(
@@ -516,8 +506,8 @@ pub(super) struct V4l2IrCamera {
 impl Drop for V4l2IrCamera {
     fn drop(&mut self) {
         if self.streaming {
-            let mut buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            let _ = xioctl(self.file.as_raw_fd(), VIDIOC_STREAMOFF, &mut buf_type);
+            let buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            let _ = xioctl(|| unsafe { ioctl::streamoff(self.file.as_raw_fd(), &buf_type) });
             self.streaming = false;
         }
         self.buffers.clear();
@@ -535,35 +525,28 @@ impl V4l2IrCamera {
             device_caps: 0,
             _reserved: [0; 3],
         };
-        xioctl(fd, VIDIOC_QUERYCAP as u32, &mut cap)?;
+        xioctl(|| unsafe { ioctl::querycap(fd, &mut cap) })?;
         Ok(effective_device_caps(cap.capabilities, cap.device_caps))
     }
 
     pub(super) fn open(node: &str, requested_size: Option<(u32, u32)>) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            DIRECT_CAPTURE_SUPPORTED,
-            "direct V4L2 capture is not supported on this architecture"
-        );
+        anyhow::ensure!(DIRECT_CAPTURE_SUPPORTED, "此架构不支持直接 V4L2 采集");
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(node)?;
         let fd = file.as_raw_fd();
-        let caps = Self::query_device_caps(fd).map_err(|err| {
-            anyhow::anyhow!("failed to query V4L2 capabilities for {node}: {err}")
-        })?;
-        anyhow::ensure!(
-            caps & V4L2_CAP_IO_MC == 0,
-            "{node} requires media-controller configuration"
-        );
+        let caps = Self::query_device_caps(fd)
+            .map_err(|err| anyhow::anyhow!("查询 {node} 的 V4L2 功能失败：{err}"))?;
+        anyhow::ensure!(caps & V4L2_CAP_IO_MC == 0, "{node} 需要配置媒体控制器");
         anyhow::ensure!(
             caps & V4L2_CAP_VIDEO_CAPTURE != 0 && caps & V4L2_CAP_STREAMING != 0,
-            "{node} does not support V4L2 streaming video capture"
+            "{node} 不支持 V4L2 视频流采集"
         );
 
         let mut fmt = V4l2Format::default();
-        xioctl(fd, VIDIOC_G_FMT, &mut fmt)?;
+        xioctl(|| unsafe { ioctl::g_fmt(fd, &mut fmt) })?;
         let current_pix = unsafe { *fmt.fmt.pix };
         let mut desired = current_pix;
         desired.pixelformat = V4L2_PIX_FMT_GREY;
@@ -577,25 +560,25 @@ impl V4l2IrCamera {
         {
             fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
             fmt.fmt.pix = ManuallyDrop::new(desired);
-            xioctl(fd, VIDIOC_S_FMT, &mut fmt)?;
+            xioctl(|| unsafe { ioctl::s_fmt(fd, &mut fmt) })?;
         }
 
         let pix = unsafe { *fmt.fmt.pix };
         anyhow::ensure!(
             pix.pixelformat == V4L2_PIX_FMT_GREY,
-            "{node} uses pixel format {}, not GREY",
+            "{node} 使用像素格式 {}，而非 GREY",
             format_fourcc(pix.pixelformat)
         );
         anyhow::ensure!(
             pix.width > 0 && pix.height > 0,
-            "{node} reported empty dimensions {}x{}",
+            "{node} 返回的尺寸 {}x{} 为空",
             pix.width,
             pix.height
         );
         if let Some((req_w, req_h)) = requested_size {
             anyhow::ensure!(
                 pix.width == req_w && pix.height == req_h,
-                "{node} negotiated {}x{} instead of requested {req_w}x{req_h}",
+                "{node} 协商的尺寸为 {}x{}，与请求的 {req_w}x{req_h} 不同",
                 pix.width,
                 pix.height
             );
@@ -605,13 +588,13 @@ impl V4l2IrCamera {
             type_: V4L2_BUF_TYPE_VIDEO_CAPTURE,
             ..Default::default()
         };
-        if xioctl(fd, VIDIOC_CROPCAP, &mut cropcap).is_ok() {
+        if xioctl(|| unsafe { ioctl::cropcap(fd, &mut cropcap) }).is_ok() {
             let aspect = cropcap.pixelaspect;
             anyhow::ensure!(
                 aspect.numerator == 0
                     || aspect.denominator == 0
                     || aspect.numerator == aspect.denominator,
-                "{node} has non-square pixels ({}/{})",
+                "{node} 的像素不是正方形（{}/{}）",
                 aspect.numerator,
                 aspect.denominator
             );
@@ -628,16 +611,16 @@ impl V4l2IrCamera {
             flags: 0,
             reserved: [0; 3],
         };
-        xioctl(fd, VIDIOC_REQBUFS, &mut req).map_err(|err| {
+        xioctl(|| unsafe { ioctl::reqbufs(fd, &mut req) }).map_err(|err| {
             if err.raw_os_error() == Some(libc::EBUSY) {
-                anyhow::anyhow!("Device '{node}' is busy (EBUSY)")
+                anyhow::anyhow!("设备“{node}”正忙（EBUSY）")
             } else {
-                anyhow::anyhow!("VIDIOC_REQBUFS failed on {node}: {err}")
+                anyhow::anyhow!("在 {node} 上执行 VIDIOC_REQBUFS 失败：{err}")
             }
         })?;
         anyhow::ensure!(
             req.count >= 2,
-            "{node} allocated only {} mmap buffer(s)",
+            "{node} 仅分配了 {} 个 mmap 缓冲区",
             req.count
         );
 
@@ -649,7 +632,7 @@ impl V4l2IrCamera {
                 memory: V4L2_MEMORY_MMAP,
                 ..Default::default()
             };
-            xioctl(fd, VIDIOC_QUERYBUF, &mut buf)?;
+            xioctl(|| unsafe { ioctl::querybuf(fd, &mut buf) })?;
             let len = usize::try_from(buf.length)?;
             let offset = unsafe { libc::off_t::from(buf.m.offset) };
             let ptr = unsafe {
@@ -664,10 +647,10 @@ impl V4l2IrCamera {
             };
             if ptr == libc::MAP_FAILED {
                 let err = std::io::Error::last_os_error();
-                anyhow::bail!("mmap failed for {node} buffer {index}: {err}");
+                anyhow::bail!("映射 {node} 的缓冲区 {index} 失败：{err}");
             }
             buffers.push(MmapBuffer { ptr, len });
-            xioctl(fd, VIDIOC_QBUF, &mut buf)?;
+            xioctl(|| unsafe { ioctl::qbuf(fd, &mut buf) })?;
         }
 
         let mut camera = Self {
@@ -683,12 +666,12 @@ impl V4l2IrCamera {
             dropped_frame_logged: false,
         };
 
-        let mut stream_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        xioctl(fd, VIDIOC_STREAMON, &mut stream_type).map_err(|err| {
+        let stream_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        xioctl(|| unsafe { ioctl::streamon(fd, &stream_type) }).map_err(|err| {
             if err.raw_os_error() == Some(libc::EBUSY) {
-                anyhow::anyhow!("Device '{node}' is busy (EBUSY)")
+                anyhow::anyhow!("设备“{node}”正忙（EBUSY）")
             } else {
-                anyhow::anyhow!("VIDIOC_STREAMON failed on {node}: {err}")
+                anyhow::anyhow!("在 {node} 上执行 VIDIOC_STREAMON 失败：{err}")
             }
         })?;
         camera.streaming = true;
@@ -698,7 +681,7 @@ impl V4l2IrCamera {
 
     fn configure_frame_interval(fd: i32, width: u32, height: u32) -> f64 {
         let mut parm = V4l2StreamParm::default();
-        if xioctl(fd, VIDIOC_G_PARM, &mut parm).is_err() {
+        if xioctl(|| unsafe { ioctl::g_parm(fd, &mut parm) }).is_err() {
             return gaze_core::config::DEFAULT_CAMERA_FPS;
         }
         let mut interval = unsafe { (*parm.parm.capture).timeperframe };
@@ -712,7 +695,7 @@ impl V4l2IrCamera {
                 timeperframe: shortest,
                 ..Default::default()
             });
-            if xioctl(fd, VIDIOC_S_PARM, &mut requested).is_ok() {
+            if xioctl(|| unsafe { ioctl::s_parm(fd, &mut requested) }).is_ok() {
                 interval = unsafe { (*requested.parm.capture).timeperframe };
             }
         }
@@ -746,10 +729,10 @@ impl V4l2IrCamera {
                 memory: V4L2_MEMORY_MMAP,
                 ..Default::default()
             };
-            match xioctl(fd, VIDIOC_DQBUF, &mut buf) {
+            match xioctl(|| unsafe { ioctl::dqbuf(fd, &mut buf) }) {
                 Ok(()) => {
                     drained += 1;
-                    if xioctl(fd, VIDIOC_QBUF, &mut buf).is_err() {
+                    if xioctl(|| unsafe { ioctl::qbuf(fd, &mut buf) }).is_err() {
                         break;
                     }
                 }
@@ -779,7 +762,7 @@ impl V4l2IrCamera {
             }
             let err = std::io::Error::last_os_error();
             if err.kind() != std::io::ErrorKind::Interrupted {
-                *stream_error = Some(format!("V4L2 poll failed on {}: {err}", self.node));
+                *stream_error = Some(format!("在 {} 上轮询 V4L2 失败：{err}", self.node));
                 return Err(());
             }
         };
@@ -788,10 +771,7 @@ impl V4l2IrCamera {
             return Ok(None);
         }
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            *stream_error = Some(format!(
-                "V4L2 device {} reported stream error/disconnect",
-                self.node
-            ));
+            *stream_error = Some(format!("V4L2 设备 {} 返回流错误或已断开连接", self.node));
             return Err(());
         }
 
@@ -802,18 +782,20 @@ impl V4l2IrCamera {
                 memory: V4L2_MEMORY_MMAP,
                 ..Default::default()
             };
-            match xioctl(fd, VIDIOC_DQBUF, &mut buf) {
+            match xioctl(|| unsafe { ioctl::dqbuf(fd, &mut buf) }) {
                 Ok(()) => {
                     if let Some(mut stale) = newest.replace(buf)
-                        && let Err(err) = xioctl(fd, VIDIOC_QBUF, &mut stale)
+                        && let Err(err) = xioctl(|| unsafe { ioctl::qbuf(fd, &mut stale) })
                     {
-                        *stream_error = Some(format!("VIDIOC_QBUF failed on {}: {err}", self.node));
+                        *stream_error =
+                            Some(format!("在 {} 上执行 VIDIOC_QBUF 失败：{err}", self.node));
                         return Err(());
                     }
                 }
                 Err(err) if err.raw_os_error() == Some(libc::EAGAIN) => break,
                 Err(err) => {
-                    *stream_error = Some(format!("VIDIOC_DQBUF failed on {}: {err}", self.node));
+                    *stream_error =
+                        Some(format!("在 {} 上执行 VIDIOC_DQBUF 失败：{err}", self.node));
                     return Err(());
                 }
             }
@@ -823,7 +805,7 @@ impl V4l2IrCamera {
         };
 
         let frame_result = if buf.flags & V4L2_BUF_FLAG_ERROR != 0 {
-            Err(anyhow::anyhow!("V4L2 driver flagged frame error"))
+            Err(anyhow::anyhow!("V4L2 驱动报告帧错误"))
         } else if let Some(mapped) = self.buffers.get(buf.index as usize) {
             let raw = mapped.as_slice();
             let valid_len = if buf.bytesused > 0 {
@@ -840,13 +822,13 @@ impl V4l2IrCamera {
             )
         } else {
             Err(anyhow::anyhow!(
-                "V4L2 returned out-of-range buffer index {}",
+                "V4L2 返回了超出范围的缓冲区索引 {}",
                 buf.index
             ))
         };
 
-        if let Err(err) = xioctl(fd, VIDIOC_QBUF, &mut buf) {
-            *stream_error = Some(format!("VIDIOC_QBUF failed on {}: {err}", self.node));
+        if let Err(err) = xioctl(|| unsafe { ioctl::qbuf(fd, &mut buf) }) {
+            *stream_error = Some(format!("在 {} 上执行 VIDIOC_QBUF 失败：{err}", self.node));
             return Err(());
         }
 
@@ -854,9 +836,9 @@ impl V4l2IrCamera {
             Ok(value) => Ok(Some(value)),
             Err(err) => {
                 if self.dropped_frame_logged {
-                    debug!("Dropping V4L2 IR frame: {err:#}");
+                    debug!("丢弃 V4L2 红外帧：{err:#}");
                 } else {
-                    warn!("Dropping V4L2 IR frame: {err:#}");
+                    warn!("丢弃 V4L2 红外帧：{err:#}");
                     self.dropped_frame_logged = true;
                 }
                 Ok(None)
@@ -916,24 +898,10 @@ mod tests {
     }
 
     #[test]
-    fn v4l2_uapi_layouts_and_ioctls_match_the_kernel() {
+    fn v4l2_uapi_layouts_match_the_kernel() {
         if !DIRECT_CAPTURE_SUPPORTED {
             return;
         }
-        assert_eq!(VIDIOC_G_FMT, 0xc0d0_5604);
-        assert_eq!(VIDIOC_S_FMT, 0xc0d0_5605);
-        assert_eq!(VIDIOC_REQBUFS, 0xc014_5608);
-        assert_eq!(VIDIOC_QUERYBUF, 0xc058_5609);
-        assert_eq!(VIDIOC_QBUF, 0xc058_560f);
-        assert_eq!(VIDIOC_DQBUF, 0xc058_5611);
-        assert_eq!(VIDIOC_STREAMON, 0x4004_5612);
-        assert_eq!(VIDIOC_STREAMOFF, 0x4004_5613);
-        assert_eq!(VIDIOC_G_PARM, 0xc0cc_5615);
-        assert_eq!(VIDIOC_S_PARM, 0xc0cc_5616);
-        assert_eq!(VIDIOC_CROPCAP, 0xc02c_563a);
-        assert_eq!(VIDIOC_ENUM_FRAMESIZES, 0xc02c_564a);
-        assert_eq!(VIDIOC_ENUM_FRAMEINTERVALS, 0xc034_564b);
-
         assert_eq!(size_of::<V4l2Format>(), 208);
         assert_eq!(std::mem::offset_of!(V4l2Format, fmt), 8);
         assert_eq!(size_of::<V4l2PixFormat>(), 48);

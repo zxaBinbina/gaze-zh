@@ -18,6 +18,7 @@ use gaze_core::desktop::{
     kscreenlocker_starts_smartcard_slot,
 };
 use gaze_security::tpm::TPM_DEVICES;
+use serde::Serialize;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -60,6 +61,36 @@ const KDE_LOGIN_GREETER_SERVICES: [&str; 2] = ["sddm", "plasmalogin"];
 const ELEVATION_PAM_SERVICE: &str = "sudo";
 const PAM_SUDO_OPTOUT_PATH: &str = "/etc/gaze/pam-sudo.optout";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OsFamily {
+    Arch,
+    Debian,
+    Fedora,
+    Suse,
+}
+
+fn os_family(os_release: &str) -> Option<OsFamily> {
+    let field = |name: &str| {
+        os_release
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| key.trim() == name)
+            .map(|(_, value)| value.trim().trim_matches(['"', '\'']).to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let (id, like) = (field("ID"), field("ID_LIKE"));
+    std::iter::once(id.as_str())
+        .chain(like.split_whitespace())
+        .find_map(|id| match id {
+            "arch" | "manjaro" | "omarchy" => Some(OsFamily::Arch),
+            "debian" | "ubuntu" => Some(OsFamily::Debian),
+            "fedora" | "rhel" | "centos" => Some(OsFamily::Fedora),
+            "suse" | "sles" => Some(OsFamily::Suse),
+            id if id.starts_with("opensuse") => Some(OsFamily::Suse),
+            _ => None,
+        })
+}
+
 fn read_pam_service(path: &str) -> Option<String> {
     fs::read_to_string(path).ok().or_else(|| {
         let name = path.rsplit('/').next()?;
@@ -85,7 +116,8 @@ const PRIVILEGED_FILES: [&str; 5] = [
     "/usr/share/polkit-1/actions/com.gundulabs.gaze.policy",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Level {
     Pass,
     /// A working feature that the user has turned off. It has no checkmark, but
@@ -93,17 +125,6 @@ enum Level {
     Off,
     Warning,
     Error,
-}
-
-impl Level {
-    fn as_str(self) -> &'static str {
-        match self {
-            Level::Pass => "pass",
-            Level::Off => "off",
-            Level::Warning => "warning",
-            Level::Error => "error",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +135,7 @@ pub enum Output {
     Report,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 struct Check {
     level: Level,
     name: &'static str,
@@ -239,28 +260,16 @@ impl Report {
     }
 
     fn to_json(&self) -> String {
-        let checks: Vec<String> = self
-            .checks
-            .iter()
-            .map(|check| {
-                format!(
-                    "{{\"level\":\"{}\",\"name\":{},\"message\":{},\"fix\":{}}}",
-                    check.level.as_str(),
-                    crate::json_string(check.name),
-                    crate::json_string(&check.message),
-                    check
-                        .fix
-                        .as_deref()
-                        .map(crate::json_string)
-                        .unwrap_or_else(|| "null".to_string())
-                )
-            })
-            .collect();
-        format!(
-            "{{\"healthy\":{},\"checks\":[{}]}}",
-            self.is_healthy(),
-            checks.join(",")
-        )
+        #[derive(Serialize)]
+        struct Json<'a> {
+            healthy: bool,
+            checks: &'a [Check],
+        }
+        serde_json::to_string(&Json {
+            healthy: self.is_healthy(),
+            checks: &self.checks,
+        })
+        .expect("a doctor report always serializes")
     }
 }
 
@@ -385,6 +394,25 @@ fn command_output_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn os_family_reads_id_and_id_like_instead_of_searching_the_whole_file() {
+        let ubuntu = "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/research\"\n";
+        assert_eq!(os_family(ubuntu), Some(OsFamily::Debian));
+        assert_eq!(
+            os_family("ID=pop\nID_LIKE=\"ubuntu debian\"\n"),
+            Some(OsFamily::Debian)
+        );
+        assert_eq!(
+            os_family("ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n"),
+            Some(OsFamily::Suse)
+        );
+        assert_eq!(
+            os_family("ID=endeavouros\nID_LIKE=arch\n"),
+            Some(OsFamily::Arch)
+        );
+        assert_eq!(os_family("ID=void\nVARIANT=\"suse-free archive\"\n"), None);
+    }
 
     #[test]
     fn concise_report_leads_with_problems_and_hides_optional_setup() {

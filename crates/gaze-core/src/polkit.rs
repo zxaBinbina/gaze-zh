@@ -38,7 +38,7 @@ impl Subject {
         let fields = stat
             .rsplit_once(')')
             .map(|(_, rest)| rest)
-            .ok_or_else(|| anyhow::anyhow!("unreadable /proc/{pid}/stat"))?;
+            .ok_or_else(|| anyhow::anyhow!("无法读取 /proc/{pid}/stat"))?;
         let start_time: u64 = fields
             .split_whitespace()
             .nth(19)

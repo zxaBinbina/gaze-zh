@@ -119,7 +119,7 @@ impl CameraFeed {
             let mut cam = match Camera::open_rgb(&device) {
                 Ok(c) => c,
                 Err(err) => {
-                    error!(%err, "Camera open failed");
+                    error!(%err, "打开摄像头失败");
                     let _ = error_tx.send(err.to_string());
                     return;
                 }
@@ -391,7 +391,7 @@ impl CameraFeed {
         let texture = match gdk::Texture::from_bytes(&glib::Bytes::from(jpeg)) {
             Ok(texture) => texture,
             Err(err) => {
-                error!(%err, "Decoding an enrollment preview frame failed");
+                error!(%err, "解析录入预览帧失败");
                 return;
             }
         };

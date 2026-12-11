@@ -134,7 +134,7 @@ gaze uninstall --dry-run
 
 ## 交互式配置 {#interactive-configuration}
 
-`gaze config` 按类别编辑草稿，检查变化后保存；Esc 返回菜单，Ctrl+C 放弃草稿。切换识别模型后，`gaze list-faces` 会标记需要重新采集的档案。切换到需要不同运行时的推理后端时，gazed 会自动重启，可用 `gaze doctor --benchmark` 验证实际后端。`gaze config --show` 输出完整 TOML 与预设的实际生效值。
+`gaze config` 按类别编辑草稿，检查变化后保存；Esc 返回菜单，Ctrl+C 放弃草稿。切换识别模型后，`gaze list-faces` 会标记需要重新采集的档案。切换到需要不同运行时的推理后端时，gazed 会自动重启，可用 `gaze doctor --benchmark` 验证实际后端。`gaze config --show` 输出完整 TOML 与预设的实际生效值。配置来自运行中的 gazed，包含 `liveness.ir_model` 等仅能在文件中设置的选项；若后台版本较旧，无法提供这些选项，则显示默认值，需更新并重启后台。
 
 ## 读取或修改单项设置 {#read-or-change-one-setting}
 
@@ -142,6 +142,8 @@ gaze uninstall --dry-run
 gaze config get security.level
 gaze config set security.level high
 ```
+
+`liveness.ir_model`、`auth.require_attention`、`auth.prewarm_ir_on_resume`、`cameras.auto_rotate` 和 `[duress]` 等仅能在 `/etc/gaze/config.toml` 中设置的选项不能通过 `set` 修改；命令会拒绝并提示应编辑的文件。
 
 配置键与值使用原有标识，保存通过 DBus 授权。错误键或无效值会拒绝应用。后台未启动时，需用 `sudoedit /etc/gaze/config.toml` 修复配置后重启。
 

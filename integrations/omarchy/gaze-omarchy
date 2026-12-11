@@ -99,7 +99,7 @@ unlocked_status() {
 
 enable_plugin() {
 	unlocked_status
-	compatible || fail '此 Omarchy 版本需要审核。受支持的基准版本为 4.5.0。'
+	compatible || fail '此 Omarchy 版本需要审核。受支持的基准版本为 4.6.0。'
 	pam_ready || fail '请重新安装 gaze-omarchy：其专用人脸 PAM 服务缺失或已被修改。'
 	catalog=$(run omarchy plugin list --json) || fail '无法查询 Omarchy 插件列表。'
 	printf '%s\n' "$catalog" | jq -e 'type == "array"' >/dev/null || fail '插件列表无效。'

@@ -128,25 +128,19 @@ pub(super) fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
 
 pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let parent = path.parent().context("密封密钥路径没有父目录")?;
-    let tmp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("dek"),
-        uuid::Uuid::new_v4()
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .with_context(|| format!("无法创建 {}", tmp.display()))?;
-    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error).with_context(|| format!("无法写入 {}", tmp.display()));
-    }
-    if let Err(error) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error).with_context(|| format!("无法替换 {}", path.display()));
-    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("dek");
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!(".{name}."))
+        .suffix(".tmp")
+        .permissions(fs::Permissions::from_mode(0o600))
+        .tempfile_in(parent)
+        .with_context(|| format!("无法创建 {} 的临时文件", path.display()))?;
+    file.write_all(bytes)
+        .and_then(|_| file.as_file().sync_all())
+        .with_context(|| format!("无法写入 {}", file.path().display()))?;
+    file.persist(path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("无法替换 {}", path.display()))?;
     File::open(parent)?.sync_all()?;
     Ok(())
 }

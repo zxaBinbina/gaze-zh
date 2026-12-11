@@ -6,9 +6,7 @@ use futures::StreamExt;
 use ndarray::Array1;
 use opencv::core::Mat;
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::future::{Future, pending};
-use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -549,7 +547,7 @@ impl AuthDaemon {
             .clone();
         if rgb_models_needed(config) && models.rgb.is_none() {
             return Err(fdo::Error::Failed(
-                "RGB camera is configured but its models are unavailable".into(),
+                "已配置 RGB 摄像头，但相关模型不可用".into(),
             ));
         }
         if ir_models_needed(config) && models.ir.is_none() {

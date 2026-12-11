@@ -1666,7 +1666,7 @@ impl AuthDaemon {
                                 VerifyMsg::Unavailable(spectrum, reason)
                                     if retries_serially(serial_capture, run_rgb, run_ir, &reason) =>
                                 {
-                                    warn!(?spectrum, "VerifyStart: {reason}; retrying with one camera at a time");
+                                    warn!(?spectrum, "验证启动：{reason}；正在尝试逐个使用摄像头");
                                     remember_parallel_capture_failure(&parallel_key);
                                     stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                                     serial_retry = true;

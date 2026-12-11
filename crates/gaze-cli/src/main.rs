@@ -214,31 +214,12 @@ async fn describe_dbus_error(proxy: &GazeProxy<'_>, context: &str, err: &zbus::E
 }
 
 fn user_exists(name: &str) -> bool {
-    std::ffi::CString::new(name)
-        .is_ok_and(|name| !unsafe { libc::getpwnam(name.as_ptr()) }.is_null())
+    matches!(nix::unistd::User::from_name(name), Ok(Some(_)))
 }
 
 fn exit_with_error(message: &str) -> ! {
     let _ = Term::stderr().write_line(&format!("{} {message}", style("✗").red().bold()));
     std::process::exit(1);
-}
-
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn interactive_terminal() -> bool {

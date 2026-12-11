@@ -7,12 +7,7 @@ use dialoguer::Select;
 use crate::i18n::ChineseTheme;
 
 pub fn which(bin: &str) -> bool {
-    std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("command -v {bin} >/dev/null 2>&1"))
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    which::which(bin).is_ok()
 }
 
 fn reset_gnome_user_settings_cmd() -> String {

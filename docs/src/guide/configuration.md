@@ -56,6 +56,7 @@ abort_before_first_resume = false
 require_confirmation_lock_screen = false
 require_confirmation_elevation = true
 require_attention = false
+prewarm_ir_on_resume = false
 resume_grace_ms = 0
 start_delay_ms = 0
 start_delay_scope = "screen_lock"
@@ -370,7 +371,7 @@ auto_rotate = true
 - If a laptop's sensor reports the wrong orientation in normal use (a known issue
   on some models), set `auto_rotate = false`.
 
-This setting is only available in the config file, not in the GUI.
+This setting is only available in the config file, not in the GUI or `gaze config set`.
 
 ## Infrared (IR) camera
 
@@ -578,6 +579,7 @@ abort_before_first_resume = false
 require_confirmation_lock_screen = false
 require_confirmation_elevation = true
 require_attention = false
+prewarm_ir_on_resume = false
 resume_grace_ms = 0
 start_delay_ms = 0
 start_delay_scope = "screen_lock"
@@ -591,7 +593,7 @@ Aborting face authentication when you type a password is not a key in this file.
 
 Gaze arms the gate from logind's `PrepareForSleep` signal, the same signal `resume_grace_ms` uses, so hibernation counts as well as suspend. The state lives in `gazed` and is not persisted: if the daemon restarts, the next authentication is blocked again until the next resume. It applies to every surface, including `gaze test` and the GUI's test button, so a test right after boot will report a failure until you suspend once.
 
-`require_attention` holds a face match until you face the camera with both eyes open for several frames in a row, so face authentication does not pass while you are looking away or asleep. It checks head pose and the duress eye-state model, not where your pupils point. The eye model loads even with `[duress]` off; if it cannot load, face authentication fails closed and falls through to the password. The setting is only read from `config.toml`, and saving from the GUI keeps it.
+`require_attention` holds a face match until you face the camera with both eyes open for several frames in a row, so face authentication does not pass while you are looking away or asleep. It checks head pose and the duress eye-state model, not where your pupils point. The eye model loads even with `[duress]` off; if it cannot load, face authentication fails closed and falls through to the password. The setting is only read from `config.toml`: `gaze config set` refuses it, and saving from the GUI keeps it.
 
 `require_confirmation_lock_screen` and `require_confirmation_elevation` each add a manual intent check step after a successful face match, and can be toggled independently. `require_confirmation_lock_screen` covers the lock screen and login/greeter screens (e.g. GDM); `require_confirmation_elevation` covers elevated auth prompts (`sudo`, `su`, `doas`, `run0`, polkit, `pkexec`). Both PAM modules honor them.
 
@@ -621,6 +623,8 @@ With simultaneous mode (`pam_gaze.so simultaneous`):
     - On other graphical environments, it prompts you to press "Enter" to confirm.
 
 `resume_grace_ms` delays face verification on system resume by the specified number of milliseconds (e.g. `3000` ms) to allow slower displays/GPUs to initialize and repaint, preventing verification from occurring behind a blank screen. Set to `0` to disable the delay.
+
+`prewarm_ir_on_resume` 在锁定会话从挂起恢复时立即打开直接 V4L2 红外摄像头，最多保持 4 秒，使紧接着开始扫描的锁屏器减少摄像头启动等待。开启后，每次恢复都会亮起摄像头灯，即使 KDE 等锁屏器尚未显示密码输入提示，因此默认关闭。`resume_grace_ms` 大于 `0` 时忽略此项。此设置只能在 `config.toml` 中修改，`gaze config set` 会拒绝修改，GUI 保存会保留它。
 
 `start_delay_ms` delays face verification by the specified number of milliseconds, not only after suspend. Set to `0` to disable the delay.
 

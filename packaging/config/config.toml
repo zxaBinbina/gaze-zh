@@ -80,6 +80,9 @@ require_confirmation_lock_screen = false
 require_confirmation_elevation = true
 # 人脸匹配解锁前，要求用户睁眼正对摄像头。
 require_attention = false
+# 在锁定会话恢复时提前打开红外摄像头，加快首次解锁。
+# 即使尚未显示认证提示，摄像头灯也会亮起；resume_grace_ms 大于 0 时忽略此项。
+prewarm_ir_on_resume = false
 # 休眠恢复后的首次解锁延迟指定毫秒数，让显示器先恢复，避免黑屏时解锁。
 # 0 表示禁用。显卡恢复画面较慢时可增大（例如 3000）。
 resume_grace_ms = 0

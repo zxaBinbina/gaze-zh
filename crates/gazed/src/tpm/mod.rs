@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn incomplete_legacy_pair_never_generates_a_replacement() {
-        let dir = scratch("不完整");
+        let (_temp, dir) = scratch();
         ensure_private_dir(&dir).unwrap();
         write_private_file(&dir.join(PUB_FILE), b"public").unwrap();
         assert!(
@@ -147,12 +147,11 @@ mod tests {
                 .contains("不完整")
         );
         assert!(!dir.join(BUNDLE_FILE).exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn sealed_key_pair_is_published_as_one_private_bundle() {
-        let dir = scratch("bundle");
+        let (_temp, dir) = scratch();
         ensure_private_dir(&dir).unwrap();
         write_private_file(&dir.join(PUB_FILE), b"public").unwrap();
         write_private_file(&dir.join(PRIV_FILE), b"private").unwrap();
@@ -166,7 +165,6 @@ mod tests {
         assert!(!dir.join(PRIV_FILE).exists());
         write_private_file(&dir.join(BUNDLE_FILE), b"GZDK1").unwrap();
         assert!(read_sealed_blobs(&dir).is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -194,24 +192,22 @@ mod tests {
             return;
         }
         use std::os::unix::fs::PermissionsExt;
-        let path = std::env::temp_dir().join(format!("gaze-tpm-perm-{}", std::process::id()));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("tpm");
         std::fs::write(&path, b"").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let err = device_is_writable(path.to_str().unwrap()).expect_err("must fail");
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     #[ignore = "requires a usable TPM"]
     fn seal_unseal_round_trip() {
         let _guard = TPM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("gaze-tpm-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_temp, dir) = scratch();
         let first = load_or_create_dek(&dir).expect("seal");
         let second = load_or_create_dek(&dir).expect("unseal");
         assert_eq!(first, second, "reloading must yield the same DEK");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -223,8 +219,8 @@ mod tests {
         use ndarray::Array1;
 
         let _guard = TPM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let root = std::env::temp_dir().join(format!("gaze-tpm-wf-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let tpm_dir = root.join("tpm");
         let users_dir = root.join("users");
         let users = users_dir.to_str().unwrap();
@@ -248,18 +244,12 @@ mod tests {
         let db2 =
             UserDatabase::new_with_cipher(users, 4, Some(EmbeddingCipher::new(&dek2))).unwrap();
         assert_eq!(db2.get_user_embeddings("alice").unwrap().len(), 1);
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "gaze-tpm-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn scratch() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("tpm");
+        (temp, dir)
     }
 
     fn mode_of(path: &Path) -> u32 {
@@ -273,7 +263,7 @@ mod tests {
 
     #[test]
     fn the_state_directory_is_created_private() {
-        let dir = scratch("mkdir");
+        let (_temp, dir) = scratch();
 
         ensure_private_dir(&dir).unwrap();
 
@@ -283,25 +273,23 @@ mod tests {
             0o700,
             "the sealed DEK must not be world-readable"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_loosened_state_directory_is_tightened_again() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("relax");
+        let (_temp, dir) = scratch();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         ensure_private_dir(&dir).unwrap();
 
         assert_eq!(mode_of(&dir), 0o700);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_symlinked_state_directory_is_refused() {
-        let root = scratch("symlink");
+        let (_temp, root) = scratch();
         std::fs::create_dir_all(root.join("real")).unwrap();
         let link = root.join("link");
         std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
@@ -309,23 +297,21 @@ mod tests {
         let err = ensure_private_dir(&link).expect_err("a symlink could point anywhere");
 
         assert!(err.to_string().contains("不是私有目录"), "{err}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_state_path_that_is_a_file_is_refused() {
-        let root = scratch("file");
+        let (_temp, root) = scratch();
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("dek");
         std::fs::write(&file, b"not a directory").unwrap();
 
         assert!(ensure_private_dir(&file).is_err());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_sealed_blob_is_written_owner_only_and_leaves_no_temporary_behind() {
-        let dir = scratch("write");
+        let (_temp, dir) = scratch();
         ensure_private_dir(&dir).unwrap();
         let path = dir.join(PRIV_FILE);
 
@@ -342,12 +328,11 @@ mod tests {
             leftovers.is_empty(),
             "staging files left behind: {leftovers:?}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rewriting_a_sealed_blob_replaces_it_rather_than_failing() {
-        let dir = scratch("replace");
+        let (_temp, dir) = scratch();
         ensure_private_dir(&dir).unwrap();
         let path = dir.join(PUB_FILE);
 
@@ -356,16 +341,20 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
         assert_eq!(mode_of(&path), 0o600);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn writing_into_a_missing_directory_reports_the_path_it_could_not_create() {
-        let path = scratch("absent").join("nested").join(PRIV_FILE);
+        let (_temp, dir) = scratch();
+        let path = dir.join("nested").join(PRIV_FILE);
 
         let err = write_private_file(&path, b"sealed").expect_err("the parent does not exist");
 
         assert!(err.to_string().contains("无法创建"), "{err}");
+        assert!(
+            err.to_string().contains(&path.display().to_string()),
+            "{err}"
+        );
     }
 
     #[test]
@@ -413,7 +402,10 @@ mod tests {
 
     #[test]
     fn a_host_without_a_tpm_says_so_instead_of_failing_obscurely() {
-        let dir = scratch("no-tpm");
+        if !present_devices().is_empty() || tcti_override_present() {
+            return;
+        }
+        let (_temp, dir) = scratch();
 
         // Exercise the missing-TPM path even on hosts with a TPM or a TCTI override.
         let err = load_or_create_dek_with_availability(&dir, false)

@@ -134,7 +134,7 @@ fn main() -> anyhow::Result<()> {
     // OpenCV's TBB backend otherwise spawns a worker thread per logical CPU just for
     // small frame resizes; one thread is faster and avoids idle worker threads and arenas.
     if let Err(error) = opencv::core::set_num_threads(1) {
-        warn!("failed to limit OpenCV to one thread: {error}");
+        warn!("无法将 OpenCV 限制为单线程：{error}");
     }
     run(config, config_file)
 }
@@ -394,8 +394,8 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
     };
     match result {
         Ok(Ok(())) => anyhow::bail!("{watcher} 意外退出"),
-        Ok(Err(e)) => anyhow::bail!("{watcher} failed: {e}"),
-        Err(e) => anyhow::bail!("{watcher} panicked: {e}"),
+        Ok(Err(e)) => anyhow::bail!("{watcher} 失败：{e}"),
+        Err(e) => anyhow::bail!("{watcher} 异常终止：{e}"),
     }
 }
 

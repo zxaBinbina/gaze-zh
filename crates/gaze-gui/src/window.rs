@@ -948,7 +948,7 @@ pub fn build_window(app: &libadwaita::Application, username: &str) {
                 match connect_gaze().await {
                     Ok(proxy) => break Rc::new(proxy),
                     Err(err) => {
-                        tracing::warn!(%err, "Gaze daemon is not reachable yet");
+                        tracing::warn!(%err, "暂时无法连接 Gaze 守护进程");
                         if !gaze_core::cpu::supports_inference() {
                             status_page.set_title(tr("Unsupported CPU"));
                             status_page

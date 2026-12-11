@@ -36,26 +36,20 @@ pub(super) fn detected_source_remedy(
 }
 
 pub(super) fn gstreamer_package_hint_for(os_release: &str) -> &'static str {
-    let os_release = os_release.to_ascii_lowercase();
-    if ["arch", "manjaro", "omarchy"]
-        .iter()
-        .any(|family| os_release.contains(family))
-    {
-        "使用 `sudo pacman -S gst-plugins-base gst-plugins-good gst-plugin-pipewire` 安装。"
-    } else if ["debian", "ubuntu"]
-        .iter()
-        .any(|family| os_release.contains(family))
-    {
-        "使用 `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire` 安装。"
-    } else if ["fedora", "rhel", "centos"]
-        .iter()
-        .any(|family| os_release.contains(family))
-    {
-        "使用 `sudo dnf install gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer` 安装。"
-    } else if os_release.contains("suse") {
-        "使用 `sudo zypper install gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugin-pipewire` 安装。"
-    } else {
-        "安装此发行版的 GStreamer base、good 和 PipeWire 插件包。"
+    match os_family(os_release) {
+        Some(OsFamily::Arch) => {
+            "使用 `sudo pacman -S gst-plugins-base gst-plugins-good gst-plugin-pipewire` 安装。"
+        }
+        Some(OsFamily::Debian) => {
+            "使用 `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire` 安装。"
+        }
+        Some(OsFamily::Fedora) => {
+            "使用 `sudo dnf install gstreamer1-plugins-base gstreamer1-plugins-good pipewire-gstreamer` 安装。"
+        }
+        Some(OsFamily::Suse) => {
+            "使用 `sudo zypper install gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugin-pipewire` 安装。"
+        }
+        None => "安装此发行版的 GStreamer base、good 和 PipeWire 插件包。",
     }
 }
 

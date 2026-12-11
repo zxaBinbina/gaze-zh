@@ -7,13 +7,9 @@ The `gaze-omarchy` package integrates Gaze with Omarchy's Quickshell lock screen
 It provides separate face, password and fingerprint PAM conversations. A face
 failure leaves the screen locked and password input available throughout the scan.
 
-Gaze supports Omarchy **4.5.0**. Enablement checks the shell files
-for compatibility. Earlier Omarchy releases using hyprlock should follow the
-[Hyprland guide](/guide/hyprland).
+Gaze 支持 Omarchy **4.6.0**。启用时会检查 shell 文件兼容性。使用 hyprlock 的早期版本请参考[Hyprland 指南](/guide/hyprland)。
 
-Omarchy 4.0.x is no longer supported. If the Gaze lock is enabled there, update
-Omarchy before updating `gaze-omarchy`, or run `gaze-omarchy disable` first. The
-plugin files target 4.5.0 and do not load on an older shell.
+不再支持 Omarchy 4.5.x 和 4.0.x。如果旧版中已启用 Gaze 锁屏，请先更新 Omarchy，再更新 `gaze-omarchy`；或先运行 `gaze-omarchy disable` 恢复原版锁屏。插件面向 4.6.0，无法在旧版 shell 中加载。
 
 ## Install and enable
 

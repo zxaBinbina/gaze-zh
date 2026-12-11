@@ -392,26 +392,22 @@ pub(super) fn check_pam(report: &mut Report) {
 }
 
 pub(super) fn shared_stack_hint_for(os_release: &str) -> &'static str {
-    let os_release = os_release.to_ascii_lowercase();
-    if os_release.contains("suse") {
-        "运行 `sudo pam-config --add --gaze` 和 `sudo pam-config --update`，确认 /etc/pam.d/common-auth 包含 pam_gaze.so。参见 https://gaze.gundulabs.com/guide/pam"
-    } else if ["fedora", "rhel", "centos"]
-        .iter()
-        .any(|family| os_release.contains(family))
-    {
-        "运行 `sudo authselect select gaze with-silent-lastlog --force`。参见 https://gaze.gundulabs.com/guide/pam"
-    } else if ["debian", "ubuntu"]
-        .iter()
-        .any(|family| os_release.contains(family))
-    {
-        "运行 `sudo pam-auth-update --package` 并启用 Gaze 配置。参见 https://gaze.gundulabs.com/guide/pam"
-    } else if ["arch", "manjaro", "omarchy"]
-        .iter()
-        .any(|family| os_release.contains(family))
-    {
-        "在 /etc/pam.d/sudo 的第一条 auth 行之前添加 'auth        sufficient    pam_gaze.so'。参见 https://gaze.gundulabs.com/guide/pam"
-    } else {
-        "在共享认证配置（/etc/pam.d/system-auth；openSUSE 为 /etc/pam.d/common-auth）的第一条 auth 行之前添加 'auth        sufficient    pam_gaze.so'。参见 https://gaze.gundulabs.com/guide/pam"
+    match os_family(os_release) {
+        Some(OsFamily::Suse) => {
+            "运行 `sudo pam-config --add --gaze` 和 `sudo pam-config --update`，确认 /etc/pam.d/common-auth 包含 pam_gaze.so。参见 https://gaze.gundulabs.com/guide/pam"
+        }
+        Some(OsFamily::Fedora) => {
+            "运行 `sudo authselect select gaze with-silent-lastlog --force`。参见 https://gaze.gundulabs.com/guide/pam"
+        }
+        Some(OsFamily::Debian) => {
+            "运行 `sudo pam-auth-update --package` 并启用 Gaze 配置。参见 https://gaze.gundulabs.com/guide/pam"
+        }
+        Some(OsFamily::Arch) => {
+            "在 /etc/pam.d/sudo 的第一条 auth 行之前添加 'auth        sufficient    pam_gaze.so'。参见 https://gaze.gundulabs.com/guide/pam"
+        }
+        None => {
+            "在共享认证配置（/etc/pam.d/system-auth；openSUSE 为 /etc/pam.d/common-auth）的第一条 auth 行之前添加 'auth        sufficient    pam_gaze.so'。参见 https://gaze.gundulabs.com/guide/pam"
+        }
     }
 }
 
@@ -523,10 +519,8 @@ pub(super) fn sudo_policy(username: &str) -> SudoPolicy {
 }
 
 pub(super) fn os_release_is_suse() -> bool {
-    fs::read_to_string("/etc/os-release")
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .contains("suse")
+    let os_release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    os_family(&os_release) == Some(OsFamily::Suse)
 }
 
 pub(super) fn check_sudo_policy(report: &mut Report, username: &str) {
