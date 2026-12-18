@@ -163,7 +163,8 @@ impl IrLed {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&self.node)?;
+            .open(&self.node)
+            .map_err(|e| anyhow::anyhow!("打开红外发射器节点 {} 失败：{e}", self.node))?;
 
         for step in sequence {
             self.write_control(file.as_raw_fd(), step)?;
@@ -234,7 +235,10 @@ fn cached_face_auth_profile(node: &str, vid: u16, pid: u16) -> Option<IrProfile>
             lock().insert(node.to_string(), result.clone());
             result
         }
-        Err(_) => None,
+        Err(e) => {
+            tracing::warn!("{node} 上的人脸认证 XU 探测失败：{e:#}");
+            None
+        }
     }
 }
 

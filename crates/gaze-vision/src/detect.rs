@@ -13,7 +13,6 @@ use gaze_core::config::InferenceConfig;
 pub enum DetectError {
     InitFailed(String),
     ImageProcessing(opencv::Error),
-    Io(std::io::Error),
     OrtSession(ort::Error),
     NoFacesDetected,
     InferenceFailed(String),
@@ -24,7 +23,6 @@ impl fmt::Display for DetectError {
         match self {
             Self::InitFailed(msg) => write!(fmt, "检测器初始化失败：{msg}"),
             Self::ImageProcessing(err) => write!(fmt, "图像处理：{err}"),
-            Self::Io(err) => write!(fmt, "输入/输出：{err}"),
             Self::OrtSession(err) => write!(fmt, "ORT 会话：{err}"),
             Self::NoFacesDetected => write!(fmt, "未检测到人脸"),
             Self::InferenceFailed(msg) => write!(fmt, "推理失败：{msg}"),
@@ -37,12 +35,6 @@ impl std::error::Error for DetectError {}
 impl From<opencv::Error> for DetectError {
     fn from(err: opencv::Error) -> Self {
         Self::ImageProcessing(err)
-    }
-}
-
-impl From<std::io::Error> for DetectError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err)
     }
 }
 
@@ -284,9 +276,6 @@ impl FaceDetector {
         }
 
         let nms_indices = nms(&candidate_boxes, &candidate_scores, self.iou_threshold);
-        if nms_indices.is_empty() {
-            return Err(DetectError::NoFacesDetected);
-        }
 
         // Keep boxes and landmarks in the padded image's coordinates: callers crop and align
         // against the returned mat_rgb, so subtracting the padding here would misplace them.
@@ -622,14 +611,6 @@ mod tests {
             DetectError::InferenceFailed("bad shape".to_string()).to_string(),
             "推理失败：bad shape"
         );
-        let io = DetectError::Io(std::io::Error::from(std::io::ErrorKind::NotFound));
-        assert!(io.to_string().starts_with("输入/输出："));
-    }
-
-    #[test]
-    fn an_io_failure_converts_into_the_io_variant() {
-        let err: DetectError = std::io::Error::from(std::io::ErrorKind::PermissionDenied).into();
-        assert!(matches!(err, DetectError::Io(_)));
     }
 
     #[test]

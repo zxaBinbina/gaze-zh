@@ -924,8 +924,6 @@ export default class GazeFaceAuthExtension extends Extension {
 
     const createDialogHandlers = (
       origShowInfo,
-      origShowError,
-      origRequest,
       origEntryActivate,
       origAuthButton,
       origDestroySession,
@@ -1151,8 +1149,6 @@ export default class GazeFaceAuthExtension extends Extension {
 
               const protoHandlers = createDialogHandlers(
                 origShowInfo,
-                origShowError,
-                origRequest,
                 origEntryActivate,
                 origAuthButton,
                 origDestroySession,
@@ -1183,8 +1179,6 @@ export default class GazeFaceAuthExtension extends Extension {
 
             const instanceHandlers = createDialogHandlers(
               extension._originalDialogShowInfo,
-              extension._originalDialogShowError,
-              extension._originalDialogRequest,
               extension._originalDialogEntryActivate,
               extension._originalDialogAuthButton,
               extension._originalDialogDestroySession,

@@ -31,8 +31,23 @@ pub(super) fn owning_uid() -> u32 {
         .unwrap_or_else(|| unsafe { libc::getuid() })
 }
 
+fn under_sudo() -> bool {
+    running_as_root() && owning_uid() != 0
+}
+
+fn user_config_home() -> Option<PathBuf> {
+    if under_sudo() {
+        return nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(owning_uid()))
+            .ok()
+            .flatten()
+            .map(|user| user.dir.join(".config"));
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+}
+
 /// Returns colon-delimited desktop names for `contains` checks.
-/// The CLI does not link pam-gaze.
 pub(super) fn desktop_from_processes(uid: u32) -> String {
     use std::os::unix::fs::MetadataExt;
 
@@ -79,59 +94,67 @@ pub(super) fn gnome_extension_enable_steps() -> String {
 pub(super) fn check_desktop_integration(report: &mut Report) {
     let desktop = desktop_name();
     if desktop.contains("gnome") {
-        match command_output("gnome-extensions", &["list", "--enabled"]) {
-            Ok((true, output)) if output.lines().any(|line| line.trim() == GNOME_EXTENSION_ID) => {
-                report.pass("GNOME 扩展", "已为当前用户启用");
-            }
-            Ok((true, _)) if extension_installed() => report.warning(
+        if under_sudo() {
+            report.off(
                 "GNOME 扩展",
-                "已安装，但未为当前用户启用",
-                gnome_extension_enable_steps(),
-            ),
-            Ok((true, _)) => report.warning(
-                "GNOME 扩展",
-                "当前用户尚未安装",
-                format!(
-                    "安装 Gaze GNOME 扩展包（`gaze-gnome-extension`），重启后运行 `gnome-extensions enable {GNOME_EXTENSION_ID}`。参见 {GNOME_DOCS_URL}"
+                "未在 sudo 下检查，以免读取 root 的 GNOME 设置",
+                "不使用 sudo 运行 `gaze doctor`，检查当前用户的 GNOME 扩展及锁屏设置。",
+            );
+        } else {
+            match command_output("gnome-extensions", &["list", "--enabled"]) {
+                Ok((true, output)) if output.lines().any(|line| line.trim() == GNOME_EXTENSION_ID) => {
+                    report.pass("GNOME 扩展", "已为当前用户启用");
+                }
+                Ok((true, _)) if extension_installed() => report.warning(
+                    "GNOME 扩展",
+                    "已安装，但未为当前用户启用",
+                    gnome_extension_enable_steps(),
                 ),
-            ),
-            Ok((false, message)) => report.warning(
-                "GNOME 扩展",
-                format!("无法查询扩展：{message}"),
-                "确认 GNOME Shell 正在运行，并重新安装 Gaze GNOME 扩展包。",
-            ),
-            Err(err) => report.warning(
-                "GNOME 扩展",
-                format!("无法查询扩展：{err}"),
-                "安装 Gaze GNOME 扩展包以启用锁屏人脸认证。",
-            ),
-        }
+                Ok((true, _)) => report.warning(
+                    "GNOME 扩展",
+                    "当前用户尚未安装",
+                    format!(
+                        "安装 Gaze GNOME 扩展包（`gaze-gnome-extension`），重启后运行 `gnome-extensions enable {GNOME_EXTENSION_ID}`。参见 {GNOME_DOCS_URL}"
+                    ),
+                ),
+                Ok((false, message)) => report.warning(
+                    "GNOME 扩展",
+                    format!("无法查询扩展：{message}"),
+                    "确认 GNOME Shell 正在运行，并重新安装 Gaze GNOME 扩展包。",
+                ),
+                Err(err) => report.warning(
+                    "GNOME 扩展",
+                    format!("无法查询扩展：{err}"),
+                    "安装 Gaze GNOME 扩展包以启用锁屏人脸认证。",
+                ),
+            }
 
-        match extension_setting("enable-face-authentication") {
-            Ok((true, value)) if value == "true" => {
-                report.pass(
+            match extension_setting("enable-face-authentication") {
+                Ok((true, value)) if value == "true" => {
+                    report.pass(
+                        "GNOME 锁屏人脸认证",
+                        "已为当前用户启用",
+                    );
+                }
+                Ok((true, _)) => report.off(
                     "GNOME 锁屏人脸认证",
-                    "已为当前用户启用",
-                );
-            }
-            Ok((true, _)) => report.off(
-                "GNOME 锁屏人脸认证",
-                "当前用户已关闭，锁屏仅接受密码",
-                format!(
-                    "启用方式：{}。\n也可在终端运行：`dconf write /org/gnome/shell/extensions/gaze/enable-face-authentication true`。\n（`gsettings set {GNOME_EXTENSION_SCHEMA} ...` 作用相同，但在 NixOS 等将架构文件放在扩展目录的系统中可能找不到它。）",
-                    gnome_prefs_path("人脸认证", "启用锁屏人脸认证")
+                    "当前用户已关闭，锁屏仅接受密码",
+                    format!(
+                        "启用方式：{}。\n也可在终端运行：`dconf write /org/gnome/shell/extensions/gaze/enable-face-authentication true`。\n（`gsettings set {GNOME_EXTENSION_SCHEMA} ...` 作用相同，但在 NixOS 等将架构文件放在扩展目录的系统中可能找不到它。）",
+                        gnome_prefs_path("人脸认证", "启用锁屏人脸认证")
+                    ),
                 ),
-            ),
-            Ok((false, message)) => report.warning(
-                "GNOME 锁屏人脸认证",
-                format!("无法读取扩展设置：{message}"),
-                "重新安装 Gaze GNOME 扩展包。",
-            ),
-            Err(err) => report.warning(
-                "GNOME 锁屏人脸认证",
-                format!("无法读取扩展设置：{err}"),
-                "重新安装 Gaze GNOME 扩展包。",
-            ),
+                Ok((false, message)) => report.warning(
+                    "GNOME 锁屏人脸认证",
+                    format!("无法读取扩展设置：{message}"),
+                    "重新安装 Gaze GNOME 扩展包。",
+                ),
+                Err(err) => report.warning(
+                    "GNOME 锁屏人脸认证",
+                    format!("无法读取扩展设置：{err}"),
+                    "重新安装 Gaze GNOME 扩展包。",
+                ),
+            }
         }
 
         let override_exists = Path::new(GDM_FACE_OVERRIDE_PATH).exists();
@@ -166,10 +189,7 @@ pub(super) fn check_desktop_integration(report: &mut Report) {
         }
     }
     if desktop.contains("hyprland") && !omarchy {
-        let config_home = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-        let config_path = config_home.map(|home| home.join("hypr/hyprlock.conf"));
+        let config_path = user_config_home().map(|home| home.join("hypr/hyprlock.conf"));
         let configured = config_path
             .as_ref()
             .and_then(|path| fs::read_to_string(path).ok())

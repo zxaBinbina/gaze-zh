@@ -201,7 +201,7 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
         match daemon::load_eye_state(&config.inference) {
             Ok(classifier) => Some(classifier),
             Err(e) => {
-                warn!("已启用胁迫检测，但眼部状态模型加载失败：{e}");
+                warn!("胁迫检测或注视检测需要眼部状态模型，但加载失败：{e}");
                 None
             }
         }
@@ -216,7 +216,7 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
     if config.storage.encrypt_templates
         && upgraded_store
         && !tpm::available()
-        && !UserDatabase::new(USERS_DIR, config.enrollment.max_templates as usize)?
+        && !UserDatabase::new_unloaded(USERS_DIR, config.enrollment.max_templates as usize, None)?
             .has_encrypted_templates()?
     {
         warn!("模板加密现已默认启用，但本机没有 TPM；将保持加密关闭，以继续使用现有明文模板");
@@ -425,7 +425,7 @@ mod tests {
                 ir_misconfig_diagnostic(
                     "/dev/video2",
                     emitter,
-                    &mut |ir| Some(format!("/dev/{ir}")).map(|_| "/dev/video2".to_string()),
+                    &mut |_| Some("/dev/video2".to_string()),
                     &mut |_| false,
                 ),
                 Some(("/dev/video2".to_string(), Some("/dev/video2".to_string())))

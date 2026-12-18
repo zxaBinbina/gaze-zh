@@ -60,7 +60,11 @@ insert_pam_gaze() {
 	pam_auth_stack_supports_gaze_insert "$pam_file" || supports_insert=$?
 	if [ "$supports_insert" -eq 2 ]; then
 		printf '\n\033[1;33m[Gaze 提示]\033[0m %s 中没有受支持的认证行，因此未添加 pam_gaze.so。\n' "$pam_file" >&2
-		printf '请手动添加“-auth requisite pam_faillock.so preauth”和“auth sufficient pam_gaze.so”，然后重启 polkit。\n' >&2
+		restart_hint=
+		case "$pam_file" in
+		*/polkit-1) restart_hint='，然后重启 polkit' ;;
+		esac
+		printf '请手动添加“-auth requisite pam_faillock.so preauth”和“auth sufficient pam_gaze.so”%s。\n' "$restart_hint" >&2
 		printf '完整认证栈参见 https://gaze.gundulabs.com/guide/pam。\n\n' >&2
 		return 0
 	elif [ "$supports_insert" -ne 0 ]; then

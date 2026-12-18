@@ -81,12 +81,6 @@ msgstr "No se pudo iniciar el registro: {error}"
 msgid "Could not start enrollment"
 msgstr "No se pudo iniciar el registro"
 
-msgid "Could not start camera"
-msgstr "No se pudo iniciar la cámara"
-
-msgid "Close other camera apps, check the privacy shutter, or choose another camera in Settings."
-msgstr "Cierre otras aplicaciones que usen la cámara, compruebe la tapa de privacidad o elija otra cámara en Configuración."
-
 msgid "ready"
 msgstr "listo"
 
@@ -624,9 +618,8 @@ msgstr "Cambiar de modelo"
 msgid "Model change cancelled. Current settings restored"
 msgstr "Cambio de modelo cancelado. Se restauró la configuración actual"
 
-#, fuzzy
 msgid "Saved. gazed restarts by itself if the new provider needs a different runtime. Then run gaze doctor --benchmark to verify acceleration; CPU fallback may be active."
-msgstr "Guardado. Reinicie gazed y ejecute gaze doctor --benchmark para verificar la aceleración; es posible que se esté usando la CPU como alternativa."
+msgstr "Guardado. gazed se reinicia solo si el nuevo proveedor necesita otro entorno de ejecución. Después, ejecute gaze doctor --benchmark para verificar la aceleración; es posible que se esté usando la CPU como alternativa."
 
 msgid "Saved. Use Improve this face on each existing profile to re-enroll, then test recognition."
 msgstr "Guardado. Use «Mejorar este rostro» en cada perfil existente para volver a registrarlo y después pruebe el reconocimiento."

@@ -221,7 +221,7 @@ pub async fn run_config_wizard(
                     }
                 }
             }
-            Some(1) => edit_security(term, &theme, &mut draft),
+            Some(1) => edit_security(&theme, &mut draft),
             Some(2) => edit_authentication(term, &theme, &mut draft),
             Some(3) => {
                 match Select::with_theme(&theme)
@@ -239,11 +239,11 @@ pub async fn run_config_wizard(
                     .interact_opt()?
                 {
                     Some(0) => edit_acceleration(term, &theme, &mut draft),
-                    Some(1) => edit_camera_tuning(term, &theme, &mut draft),
-                    Some(2) => edit_enrollment(term, &theme, &mut draft),
-                    Some(3) => edit_liveness(term, &theme, &mut draft),
+                    Some(1) => edit_camera_tuning(&theme, &mut draft),
+                    Some(2) => edit_enrollment(&theme, &mut draft),
+                    Some(3) => edit_liveness(&theme, &mut draft),
                     Some(4) => edit_storage(term, &theme, &mut draft, keyring_supported),
-                    Some(5) => edit_authentication_tuning(term, &theme, &mut draft),
+                    Some(5) => edit_authentication_tuning(&theme, &mut draft),
                     _ => Ok(()),
                 }
             }
@@ -362,7 +362,6 @@ impl PickOrBack for Confirm<'_> {
 }
 
 fn edit_cameras(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
-    let _ = term;
     let mut cameras =
         gaze_vision::camera::rgb_choices().map_err(|e| anyhow::anyhow!("无法列出摄像头：{e}"))?;
     ensure_configured_source_listed(&mut cameras, config.cameras.rgb.first());
@@ -418,8 +417,7 @@ fn edit_cameras(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::
     Ok(())
 }
 
-fn edit_security(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
-    let _ = term;
+fn edit_security(theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
     let selected = Select::with_theme(theme)
         .with_prompt("安全级别")
         .items([
@@ -474,7 +472,6 @@ fn edit_security(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow:
 }
 
 fn edit_acceleration(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
-    let _ = term;
     if config.inference.is_representable() {
         let selected_execution_provider = Select::with_theme(theme)
             .with_prompt("硬件加速（需要厂商运行库；推荐 CPU）")
@@ -519,7 +516,6 @@ fn edit_acceleration(term: &Term, theme: &dyn Theme, config: &mut Config) -> any
 }
 
 fn edit_authentication(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
-    let _ = term;
     term.write_line("在 KDE 锁屏或登录界面，要求确认会改用密码认证。")?;
     config.auth.require_confirmation_lock_screen = Confirm::with_theme(theme)
         .with_prompt("锁屏匹配人脸后需确认（回车/认证/确定）")
@@ -551,12 +547,7 @@ fn edit_authentication(term: &Term, theme: &dyn Theme, config: &mut Config) -> a
     Ok(())
 }
 
-fn edit_authentication_tuning(
-    term: &Term,
-    theme: &dyn Theme,
-    config: &mut Config,
-) -> anyhow::Result<()> {
-    let _ = term;
+fn edit_authentication_tuning(theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
     config.auth.abort_if_ssh = Confirm::with_theme(theme)
         .with_prompt("SSH 会话中禁用人脸认证")
         .default(config.auth.abort_if_ssh)
@@ -580,15 +571,16 @@ fn edit_authentication_tuning(
     Ok(())
 }
 
-fn edit_enrollment(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
-    let _ = term;
+fn edit_enrollment(theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
     config.enrollment.max_templates = Input::with_theme(theme)
         .with_prompt("模板上限（采集组数，0 表示不限）")
         .default(config.enrollment.max_templates)
         .interact_text()?;
 
     let min_face_size_ratio: f64 = Input::with_theme(theme)
-        .with_prompt("录入时最小人脸占比（0.10 - 0.75；调低可在更远处录入）")
+        .with_prompt(format!(
+            "录入时最小人脸占比（{MIN_ENROLLMENT_FACE_SIZE_RATIO:.2} - {MAX_ENROLLMENT_FACE_SIZE_RATIO:.2}；调低可在更远处录入）"
+        ))
         .default(config.enrollment.min_face_size_ratio)
         .validate_with(|value: &f64| {
             if (MIN_ENROLLMENT_FACE_SIZE_RATIO..=MAX_ENROLLMENT_FACE_SIZE_RATIO).contains(value) {
@@ -605,8 +597,7 @@ fn edit_enrollment(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyho
     Ok(())
 }
 
-fn edit_liveness(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
-    let _ = term;
+fn edit_liveness(theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
     config.liveness.enabled = Confirm::with_theme(theme)
         .with_prompt("启用活体防伪")
         .default(config.liveness.enabled)
@@ -636,7 +627,7 @@ fn edit_liveness(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow:
             .unwrap_or(0.8);
         config.liveness.max_seconds = Input::with_theme(theme)
             .with_prompt(format!(
-                "活体检测最长秒数（{MIN_LIVENESS_MAX_SECONDS}..={MAX_LIVENESS_MAX_SECONDS}）"
+                "活体检测最长秒数（{MIN_LIVENESS_MAX_SECONDS} - {MAX_LIVENESS_MAX_SECONDS}）"
             ))
             .default(config.liveness.max_seconds)
             .validate_with(|value: &f64| {
@@ -660,7 +651,6 @@ fn edit_storage(
     config: &mut Config,
     keyring_supported: gaze_core::dbus::KeyringSupport,
 ) -> anyhow::Result<()> {
-    let _ = term;
     config.storage.encrypt_templates = Confirm::with_theme(theme)
         .with_prompt("使用 TPM 2.0 加密存储人脸模板")
         .default(config.storage.encrypt_templates)
@@ -679,32 +669,28 @@ fn edit_storage(
         }
     }
 
-    config.storage.unlock_gnome_keyring =
-        if keyring_supported.gnome && config.storage.encrypt_templates && config.liveness.enabled {
-            Confirm::with_theme(theme)
-                .with_prompt("GDM 或 greetd 人脸登录时启用 TPM 保护的 GNOME 密钥环解锁")
-                .default(config.storage.unlock_gnome_keyring)
-                .pick()?
-        } else {
-            false
-        };
+    config.storage.unlock_gnome_keyring = if keyring_supported.gnome && keyring_prerequisites {
+        Confirm::with_theme(theme)
+            .with_prompt("GDM 或 greetd 人脸登录时启用 TPM 保护的 GNOME 密钥环解锁")
+            .default(config.storage.unlock_gnome_keyring)
+            .pick()?
+    } else {
+        false
+    };
 
-    config.storage.unlock_kwallet =
-        if keyring_supported.kwallet && config.storage.encrypt_templates && config.liveness.enabled
-        {
-            Confirm::with_theme(theme)
-                .with_prompt("KDE 人脸登录时启用 TPM 保护的 KWallet 解锁")
-                .default(config.storage.unlock_kwallet)
-                .pick()?
-        } else {
-            false
-        };
+    config.storage.unlock_kwallet = if keyring_supported.kwallet && keyring_prerequisites {
+        Confirm::with_theme(theme)
+            .with_prompt("KDE 人脸登录时启用 TPM 保护的 KWallet 解锁")
+            .default(config.storage.unlock_kwallet)
+            .pick()?
+    } else {
+        false
+    };
 
     Ok(())
 }
 
-fn edit_camera_tuning(term: &Term, theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
-    let _ = term;
+fn edit_camera_tuning(theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
     config.cameras.dark_luma_threshold = Input::<u8>::with_theme(theme)
         .with_prompt("暗光阈值：拒绝平均亮度低于此值的画面（0-255）")
         .default(config.cameras.dark_luma_threshold)

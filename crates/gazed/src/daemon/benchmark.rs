@@ -60,15 +60,9 @@ pub(super) fn run_inference_benchmark(
         {
             let mut detector = models.detector.lock().unwrap_or_else(|e| e.into_inner());
             let runtime = detector.inference_runtime().clone();
-            let label = if spectrum == "RGB" {
-                "Face detector"
-            } else {
-                "Face detector (IR)"
-            };
-            let result = benchmark_component(label, &runtime, || Ok(detector.benchmark_infer()?))
-                .map_err(|e| {
-                fdo::Error::Failed(format!("{spectrum} 检测器性能测试失败：{e}"))
-            })?;
+            let label = format!("Face detector ({spectrum})");
+            let result = benchmark_component(&label, &runtime, || Ok(detector.benchmark_infer()?))
+                .map_err(|e| fdo::Error::Failed(format!("{spectrum} 检测器性能测试失败：{e}")))?;
             results.push(result);
         }
         let mut recognizer = models.recognizer.blocking_lock();

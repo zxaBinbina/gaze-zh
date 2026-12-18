@@ -56,9 +56,7 @@ impl AuthDaemon {
         #[zbus(header)] header: Header<'_>,
         active: bool,
     ) -> fdo::Result<()> {
-        let caller_uid = Self::caller_uid(&header)
-            .await
-            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        let caller_uid = Self::caller_uid(&header).await?;
         info!(caller_uid, active, "已注册扩展状态");
         Ok(())
     }
@@ -395,9 +393,18 @@ impl AuthDaemon {
                 }
             }
 
+            let prompts = [
+                EnrollPrompt::LookStraight,
+                EnrollPrompt::LookUp,
+                EnrollPrompt::LookDown,
+                EnrollPrompt::LookLeft,
+                EnrollPrompt::LookRight,
+            ];
+            let max_steps = prompts.len() as u32;
+
             if !run_rgb && !run_ir {
                 error!("尚未配置录入使用的摄像头");
-                let _ = Self::enroll_status(&ctxt, &face_name, 0, 5, true, EnrollPrompt::CameraFailed, -1.0).await;
+                let _ = Self::enroll_status(&ctxt, &face_name, 0, max_steps, true, EnrollPrompt::CameraFailed, -1.0).await;
                 return;
             }
 
@@ -410,12 +417,12 @@ impl AuthDaemon {
                 Ok(guard) => guard,
                 Err(reason) => {
                     info!(?reason, "开始录入：摄像头使用申请被拒绝");
-                    let _ = Self::enroll_status(&ctxt, &face_name, 0, 5, true, EnrollPrompt::Cancelled, -1.0).await;
+                    let _ = Self::enroll_status(&ctxt, &face_name, 0, max_steps, true, EnrollPrompt::Cancelled, -1.0).await;
                     return;
                 }
             };
             if rx.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
-                let _ = Self::enroll_status(&ctxt, &face_name, 0, 5, true, EnrollPrompt::Cancelled, -1.0).await;
+                let _ = Self::enroll_status(&ctxt, &face_name, 0, max_steps, true, EnrollPrompt::Cancelled, -1.0).await;
                 return;
             }
             clear_warm_ir(&warm_ir);
@@ -428,14 +435,6 @@ impl AuthDaemon {
             let orientation_watch = OrientationWatch::start(config.cameras.auto_rotate).await;
             let orientation = orientation_watch.as_ref().map(OrientationWatch::handle);
 
-            let prompts = [
-                EnrollPrompt::LookStraight,
-                EnrollPrompt::LookUp,
-                EnrollPrompt::LookDown,
-                EnrollPrompt::LookLeft,
-                EnrollPrompt::LookRight,
-            ];
-            let max_steps = 5u32;
 
             let (enroll_tx, mut enroll_rx) = tokio::sync::mpsc::channel::<EnrollMsg>(10);
             let (preview_tx, mut preview_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
@@ -584,7 +583,7 @@ impl AuthDaemon {
                         }
                     };
 
-                    let mut last_processed_step = 999;
+                    let mut last_processed_step = usize::MAX;
                     let mut captured_for_step = false;
                     let mut pose_stability = EnrollmentPoseStability::default();
 
@@ -805,7 +804,7 @@ impl AuthDaemon {
                         }
                     };
 
-                    let mut last_processed_step = 999;
+                    let mut last_processed_step = usize::MAX;
                     let mut captured_for_step = false;
                     let mut pose_stability = EnrollmentPoseStability::default();
                     let mut pose_baseline = None;
@@ -1280,12 +1279,12 @@ impl AuthDaemon {
         let sender = Self::pam_internal_sender(&header)?;
         let normalized = Self::normalize_pam_service(&service);
         if !normalized.is_empty() {
-            let mut sets = self.pam_internal.lock().await;
-            sets.entry(owner)
-                .or_default()
-                .entry(sender)
-                .or_default()
-                .insert(normalized.clone());
+            add_pam_internal_service(
+                &mut *self.pam_internal.lock().await,
+                owner,
+                sender,
+                normalized.clone(),
+            );
             info!(uid = owner, service = %normalized, "已添加到 PAM 内部服务");
         }
         Ok(())
@@ -1299,13 +1298,7 @@ impl AuthDaemon {
         let owner = Self::pam_internal_write_owner(&header).await?;
         let normalized = Self::normalize_pam_service(&service);
         if !normalized.is_empty() {
-            let mut sets = self.pam_internal.lock().await;
-            if let Some(senders) = sets.get_mut(&owner) {
-                for set in senders.values_mut() {
-                    set.remove(&normalized);
-                }
-                senders.retain(|_, set| !set.is_empty());
-            }
+            remove_pam_internal_service(&mut *self.pam_internal.lock().await, owner, &normalized);
             info!(uid = owner, service = %normalized, "已从 PAM 内部服务移除");
         }
         Ok(())

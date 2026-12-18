@@ -10,13 +10,12 @@ use opencv::core::Mat;
 use opencv::prelude::*;
 use tracing::{debug, warn};
 
-use super::source::{V4L2_CAP_IO_MC, V4l2Capability, effective_device_caps};
+use super::source::{V4L2_CAP_IO_MC, V4L2_CAP_VIDEO_CAPTURE, query_fd_device_caps};
 use super::{CAPTURE_FRAME_HEIGHT, FramePoll};
 
 const V4L2_BUF_TYPE_VIDEO_CAPTURE: u32 = 1;
 const V4L2_MEMORY_MMAP: u32 = 1;
 const V4L2_BUF_FLAG_ERROR: u32 = 0x0040;
-const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
 const V4L2_CAP_STREAMING: u32 = 0x0400_0000;
 const V4L2_PIX_FMT_GREY: u32 = u32::from_le_bytes(*b"GREY");
 const V4L2_MMAP_BUFFER_COUNT: u32 = 4;
@@ -38,7 +37,6 @@ const DIRECT_CAPTURE_SUPPORTED: bool = cfg!(all(
 mod ioctl {
     use super::*;
 
-    nix::ioctl_read!(querycap, b'V', 0, V4l2Capability);
     nix::ioctl_readwrite!(g_fmt, b'V', 4, V4l2Format);
     nix::ioctl_readwrite!(s_fmt, b'V', 5, V4l2Format);
     nix::ioctl_readwrite!(reqbufs, b'V', 8, V4l2RequestBuffers);
@@ -516,17 +514,14 @@ impl Drop for V4l2IrCamera {
 
 impl V4l2IrCamera {
     fn query_device_caps(fd: i32) -> std::io::Result<u32> {
-        let mut cap = V4l2Capability {
-            _driver: [0; 16],
-            _card: [0; 32],
-            _bus_info: [0; 32],
-            _version: 0,
-            capabilities: 0,
-            device_caps: 0,
-            _reserved: [0; 3],
-        };
-        xioctl(|| unsafe { ioctl::querycap(fd, &mut cap) })?;
-        Ok(effective_device_caps(cap.capabilities, cap.device_caps))
+        let mut caps = 0;
+        xioctl(|| {
+            query_fd_device_caps(fd).map(|value| {
+                caps = value;
+                0
+            })
+        })?;
+        Ok(caps)
     }
 
     pub(super) fn open(node: &str, requested_size: Option<(u32, u32)>) -> anyhow::Result<Self> {
@@ -547,21 +542,21 @@ impl V4l2IrCamera {
 
         let mut fmt = V4l2Format::default();
         xioctl(|| unsafe { ioctl::g_fmt(fd, &mut fmt) })?;
-        let current_pix = unsafe { *fmt.fmt.pix };
-        let mut desired = current_pix;
+        let mut desired = unsafe { *fmt.fmt.pix };
         desired.pixelformat = V4L2_PIX_FMT_GREY;
         if let Some((w, h)) = requested_size.or_else(|| largest_grey_frame_size(fd)) {
             desired.width = w;
             desired.height = h;
         }
-        if desired.pixelformat != current_pix.pixelformat
-            || desired.width != current_pix.width
-            || desired.height != current_pix.height
-        {
-            fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            fmt.fmt.pix = ManuallyDrop::new(desired);
-            xioctl(|| unsafe { ioctl::s_fmt(fd, &mut fmt) })?;
-        }
+        fmt.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        fmt.fmt.pix = ManuallyDrop::new(desired);
+        xioctl(|| unsafe { ioctl::s_fmt(fd, &mut fmt) }).map_err(|err| {
+            if err.raw_os_error() == Some(libc::EBUSY) {
+                anyhow::anyhow!("设备“{node}”正忙（EBUSY）")
+            } else {
+                anyhow::anyhow!("在 {node} 上执行 VIDIOC_S_FMT 失败：{err}")
+            }
+        })?;
 
         let pix = unsafe { *fmt.fmt.pix };
         anyhow::ensure!(

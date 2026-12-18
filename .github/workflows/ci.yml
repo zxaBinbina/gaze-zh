@@ -27,7 +27,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   JUST_VERSION: 1.59.0
-  NFPM_VERSION: v2.49.0
+  NFPM_VERSION: v2.49.2
 
 jobs:
   release-tooling:
@@ -91,7 +91,7 @@ jobs:
           build-deps: "false"
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-audit
 
@@ -302,6 +302,7 @@ jobs:
             gettext \
             gcc \
             gcc-c++
+          dnf upgrade -y zstd
 
       - name: Install openSUSE Tumbleweed dependencies
         if: ${{ matrix.distro == 'opensuse' }}
@@ -496,7 +497,7 @@ jobs:
           fetch-depth: 1
 
       - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: Evaluate flake packages
         run: |

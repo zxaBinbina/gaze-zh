@@ -133,7 +133,7 @@ test('daemon refusal diagnostics shown by GUI and CLI stay Chinese', async () =>
     for (const name of ['DURESS_LOCKED_DIAGNOSTIC', 'LID_CLOSED_DIAGNOSTIC',
         'DURESS_MODEL_MISSING_DIAGNOSTIC', 'LIVENESS_GATE_DIAGNOSTIC',
         'ATTENTION_MODEL_MISSING_DIAGNOSTIC', 'ATTENTION_HELD_DIAGNOSTIC',
-        'ATTENTION_GATE_DIAGNOSTIC']) {
+        'ATTENTION_GATE_DIAGNOSTIC', 'OTHER_CAMERA_NO_MATCH_DIAGNOSTIC']) {
         const message = source.match(new RegExp(`const ${name}: &str =\\s*"([^"]+)"`));
         assert.ok(message, name);
         assert.match(message[1], /[\u4e00-\u9fff]/, name);
@@ -190,4 +190,14 @@ test('Omarchy timeout and fingerprint failure notices remain Chinese', async () 
     const notice = view.match(/id: fingerprintNotice[\s\S]*?\n\s+text: "([^"]+)"/);
     assert.ok(notice);
     assert.match(notice[1], /[\u4e00-\u9fff]/);
+});
+
+test('CLI command descriptions and option help remain Chinese', async () => {
+    const source = await read('crates/gaze-cli/src/main.rs');
+    const commands = source.slice(source.indexOf('enum Commands {'),
+        source.indexOf('async fn handle_enroll('));
+    const descriptions = [...commands.matchAll(/(?:^\s*\/\/\/ (.+)|\bhelp = "([^"]+)")/gm)];
+    assert.ok(descriptions.length > 30, 'cover the CLI command and option tree');
+    for (const [, doc, help] of descriptions)
+        assert.match(doc ?? help, /[\u4e00-\u9fff]/, doc ?? help);
 });

@@ -137,7 +137,7 @@ fn current_pipewire_uid() -> Option<u32> {
 /// so a device held elsewhere fails during negotiation rather than at open.
 fn device_is_busy(detail: &str) -> bool {
     let detail = detail.to_ascii_lowercase();
-    detail.contains("busy") || detail.contains("ebusy") || detail.contains("already in use")
+    detail.contains("busy") || detail.contains("already in use")
 }
 
 fn retry_while_busy<T>(
@@ -158,7 +158,12 @@ fn retry_while<T>(
     loop {
         match open() {
             Err(err) if attempt < PRIVILEGED_BUSY_ATTEMPTS && retryable(&format!("{err:#}")) => {
-                warn!(attempt, ?delay, "特权采集发现 {node} 正忙；正在重试");
+                warn!(
+                    attempt,
+                    ?delay,
+                    error = %format!("{err:#}"),
+                    "{node} 的特权采集失败；正在重试"
+                );
                 std::thread::sleep(delay);
                 attempt += 1;
             }

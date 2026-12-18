@@ -48,6 +48,14 @@ fn get_current_user() -> String {
     resolve_current_user(sudo_user, std::env::var("USER").ok())
 }
 
+fn user_flag(user: &str) -> String {
+    if user == get_current_user() {
+        String::new()
+    } else {
+        format!("--user {user} ")
+    }
+}
+
 fn face_completer(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
     let Some(current) = current.to_str() else {
         return Vec::new();
@@ -147,12 +155,23 @@ fn command_may_be_challenged_as(command: &Commands, root: bool, current_user: &s
 const ESCALATION_MARKER: &str = "GAZE_ESCALATED";
 const ESCALATION_PRESERVED_ENV: [&str; 1] = ["XDG_RUNTIME_DIR"];
 
-fn reexec_as_root(name: &str) -> anyhow::Result<()> {
-    if std::env::var_os(ESCALATION_MARKER).is_some() {
-        anyhow::bail!("gaze {name} 重新启动后仍未获得 root 权限");
+fn escalation_error(name: &str, already_escalated: bool, sudo_found: bool) -> Option<String> {
+    if already_escalated {
+        return Some(format!("gaze {name} 重新启动后仍未获得 root 权限"));
     }
-    if !which("sudo") {
-        anyhow::bail!("gaze {name} 需要 root 权限，但未找到 sudo");
+    if !sudo_found {
+        return Some(format!("gaze {name} 需要 root 权限，但未找到 sudo"));
+    }
+    None
+}
+
+fn reexec_as_root(name: &str) -> anyhow::Result<()> {
+    if let Some(error) = escalation_error(
+        name,
+        std::env::var_os(ESCALATION_MARKER).is_some(),
+        which("sudo"),
+    ) {
+        anyhow::bail!(error);
     }
 
     let mut cmd = std::process::Command::new("sudo");
@@ -365,7 +384,7 @@ enum Commands {
         #[arg(short, long, help = "指定用户（默认为当前用户）")]
         user: Option<String>,
     },
-    /// 交互配置后台服务与 GDM，或读取、修改单项设置
+    /// 交互配置 Gaze，或读取、修改单项设置
     #[command(args_conflicts_with_subcommands = true)]
     Config {
         #[arg(long, help = "以 TOML 格式输出所有设置后退出")]
@@ -416,14 +435,13 @@ enum ConfigAction {
     Set { key: String, value: String },
 }
 
-const ENROLLMENT_DEADLINE: Duration = Duration::from_secs(240);
-
 async fn handle_enroll(
     proxy: &GazeProxy<'_>,
     user: &str,
     face: &str,
     camera_system: u32,
     is_refine: bool,
+    next_steps: bool,
 ) -> anyhow::Result<()> {
     let term = Term::stdout();
 
@@ -468,7 +486,7 @@ async fn handle_enroll(
     let mut is_completed = false;
     let mut is_failed = false;
     let mut timed_out = false;
-    let deadline = tokio::time::Instant::now() + ENROLLMENT_DEADLINE;
+    let deadline = tokio::time::Instant::now() + gaze_core::dbus::ENROLLMENT_CLIENT_DEADLINE;
     let bus = zbus::fdo::DBusProxy::new(proxy.inner().connection())
         .await
         .ok();
@@ -578,7 +596,9 @@ async fn handle_enroll(
             style(user).green(),
             style(face).green()
         ))?;
-        term.write_line("下一步：运行 gaze test，再运行 gaze doctor 检查桌面集成。")?;
+        if next_steps {
+            term.write_line("下一步：运行 gaze test，再运行 gaze doctor 检查桌面集成。")?;
+        }
     } else if is_failed {
         Term::stderr().write_line(&format!(
             "{} 录入失败：{}",
@@ -595,6 +615,7 @@ async fn handle_test(
     user: &str,
     silent: bool,
     verbose: bool,
+    next_steps: bool,
 ) -> anyhow::Result<()> {
     let term = Term::stdout();
 
@@ -610,7 +631,7 @@ async fn handle_test(
                 "{} {} 尚未录入人脸。运行 {} 即可录入。",
                 style("i").cyan().bold(),
                 style(user).bold(),
-                style("gaze add-face default").bold()
+                style(format!("gaze add-face {}default", user_flag(user))).bold()
             ))?;
         }
         std::process::exit(1);
@@ -841,17 +862,8 @@ async fn handle_test(
                 let matched = faces
                     .iter()
                     .find(|(_, _, _, rgb_p, _, _, ir_p)| *rgb_p || *ir_p)
-                    .map(|(n, _, rgb_pct, rgb_p, _, ir_pct, ir_p)| {
-                        let pct = if *rgb_p && *ir_p {
-                            rgb_pct.max(*ir_pct)
-                        } else if *rgb_p {
-                            *rgb_pct
-                        } else {
-                            *ir_pct
-                        };
-                        (n.clone(), pct)
-                    });
-                if let Some((face, _pct)) = matched {
+                    .map(|(n, ..)| n.clone());
+                if let Some(face) = matched {
                     term.write_line(&format!(
                         "{} 人脸已识别：{}（{} 毫秒）",
                         style("✓").green().bold(),
@@ -870,7 +882,7 @@ async fn handle_test(
         }
     }
 
-    if authenticated && !silent && !verbose {
+    if authenticated && !silent && !verbose && next_steps {
         println!("识别已通过。运行 gaze doctor 检查锁屏和登录集成；使用 --verbose 查看指标。");
     }
     if !authenticated && !silent {
@@ -1030,6 +1042,7 @@ async fn run() -> anyhow::Result<()> {
                 &user.unwrap_or_else(get_current_user),
                 silent,
                 verbose,
+                true,
             )
             .await;
             if silent && result.is_err() {
@@ -1044,6 +1057,7 @@ async fn run() -> anyhow::Result<()> {
                 &face,
                 camera,
                 false,
+                true,
             )
             .await?;
         }
@@ -1053,6 +1067,7 @@ async fn run() -> anyhow::Result<()> {
                 &user.unwrap_or_else(get_current_user),
                 &face,
                 camera,
+                true,
                 true,
             )
             .await?;
@@ -1370,6 +1385,10 @@ mod tests {
             "alice"
         );
         assert_eq!(resolve_current_user(None, None), "root");
+        assert_eq!(
+            resolve_current_user(Some(String::new()), Some(String::new())),
+            "root"
+        );
     }
 
     #[test]
@@ -1406,21 +1425,6 @@ mod tests {
                 "{status:?} is a recoverable framing problem"
             );
         }
-    }
-
-    #[test]
-    fn resolve_current_user_ignores_empty_environment_values() {
-        assert_eq!(
-            resolve_current_user(Some(String::new()), Some("alice".into())),
-            "alice",
-            "an empty SUDO_USER must not win over USER"
-        );
-        assert_eq!(
-            resolve_current_user(Some(String::new()), Some(String::new())),
-            "root"
-        );
-        assert_eq!(resolve_current_user(None, None), "root");
-        assert_eq!(resolve_current_user(None, Some("bob".into())), "bob");
     }
 
     #[test]
@@ -1513,10 +1517,10 @@ mod tests {
 
     #[test]
     fn re_execution_refuses_to_loop_when_it_is_already_escalated() {
-        if std::env::var_os(ESCALATION_MARKER).is_none() {
-            return;
-        }
-        let err = reexec_as_root("add-face").expect_err("a second escalation would loop forever");
-        assert!(err.to_string().contains("未获得 root 权限"));
+        let looped = escalation_error("add-face", true, true).expect("a second escalation loops");
+        assert!(looped.contains("未获得 root 权限"));
+        let no_sudo = escalation_error("add-face", false, false).expect("sudo is required");
+        assert!(no_sudo.contains("未找到 sudo"));
+        assert_eq!(escalation_error("add-face", false, true), None);
     }
 }

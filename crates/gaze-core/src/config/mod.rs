@@ -764,16 +764,27 @@ const ELEVATION_SERVICES: [&str; 9] = [
     "pkexec",
 ];
 
-const LOGIN_SERVICES: [&str; 6] = [
+const LOGIN_SERVICES: [&str; 11] = [
     "login",
     "sddm",
     "lightdm",
     "greetd",
     "gdm-password",
     "gdm-launch-environment",
+    "plasmalogin",
+    "cosmic-greeter",
+    "ly",
+    "lemurs",
+    "lxdm",
 ];
 
 pub fn classify_pam_service(service: Option<&str>) -> AuthSurface {
+    let service = service.map(|service| {
+        Path::new(service.trim())
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(service.trim())
+    });
     match service {
         None | Some("") => AuthSurface::Direct,
         Some(name) if ELEVATION_SERVICES.contains(&name) => AuthSurface::Elevation,
@@ -789,6 +800,9 @@ fn default_start_delay_scope() -> String {
 #[derive(Serialize, Clone, Debug)]
 pub struct AuthConfig {
     pub abort_if_ssh: bool,
+    /// Remote hosts (logind `RemoteHost`) whose sessions do not count as "you have a remote
+    /// session open" for elevation prompts. `"*"` matches every remote session.
+    pub ssh_trusted_hosts: Vec<String>,
     pub abort_if_lid_closed: bool,
     pub abort_before_first_resume: bool,
     pub require_confirmation_lock_screen: bool,
@@ -804,6 +818,8 @@ pub struct AuthConfig {
 struct AuthConfigFile {
     #[serde(default = "default_true")]
     abort_if_ssh: bool,
+    #[serde(default)]
+    ssh_trusted_hosts: Vec<String>,
     #[serde(default = "default_true")]
     abort_if_lid_closed: bool,
     #[serde(default = "default_false")]
@@ -836,6 +852,7 @@ impl<'de> Deserialize<'de> for AuthConfig {
 
         Ok(Self {
             abort_if_ssh: file.abort_if_ssh,
+            ssh_trusted_hosts: file.ssh_trusted_hosts,
             abort_if_lid_closed: file.abort_if_lid_closed,
             abort_before_first_resume: file.abort_before_first_resume,
             require_confirmation_lock_screen: file
@@ -870,6 +887,14 @@ fn default_start_delay_ms() -> u64 {
 impl AuthConfig {
     pub fn prewarms_ir_on_resume(&self) -> bool {
         self.prewarm_ir_on_resume && self.resume_grace_ms == 0
+    }
+
+    /// Whether a remote session from `host` (logind's `RemoteHost`) is left out of the
+    /// open-remote-session check for elevation prompts.
+    pub fn trusts_ssh_host(&self, host: &str) -> bool {
+        self.ssh_trusted_hosts
+            .iter()
+            .any(|entry| !entry.is_empty() && (entry == "*" || entry == host))
     }
 
     pub fn requires_confirmation(&self, surface: AuthSurface) -> bool {
@@ -994,6 +1019,7 @@ impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             abort_if_ssh: true,
+            ssh_trusted_hosts: Vec::new(),
             abort_if_lid_closed: true,
             abort_before_first_resume: false,
             require_confirmation_lock_screen: false,
@@ -1033,6 +1059,16 @@ const OPTIONAL_CONFIG_KEYS: [(&str, &str); 5] = [
     ("cameras", "ir_source_marker"),
     ("cameras", "ir_source_driver"),
     ("cameras", "fallback"),
+];
+
+const CAMERA_SYSTEM_KEYS: [&str; 7] = [
+    "rgb",
+    "ir",
+    "ir_frame_width",
+    "ir_frame_height",
+    "emitter_enabled",
+    "ir_source_marker",
+    "ir_source_driver",
 ];
 
 const FILE_ONLY_CONFIG_KEYS: [&str; 10] = [
@@ -1120,9 +1156,36 @@ pub fn unknown_config_keys(contents: &str) -> Vec<String> {
                 unknown.push(path);
             }
         }
+        if table_name == "cameras" {
+            unknown.extend(unknown_fallback_keys(actual_table.get("fallback")));
+        }
     }
     unknown.sort();
     unknown
+}
+
+fn unknown_fallback_keys(fallback: Option<&toml_edit::Item>) -> Vec<String> {
+    let keys: Vec<Vec<String>> = match fallback {
+        Some(toml_edit::Item::ArrayOfTables(entries)) => entries
+            .iter()
+            .map(|entry| entry.iter().map(|(key, _)| key.to_string()).collect())
+            .collect(),
+        Some(toml_edit::Item::Value(toml_edit::Value::Array(entries))) => entries
+            .iter()
+            .filter_map(toml_edit::Value::as_inline_table)
+            .map(|entry| entry.iter().map(|(key, _)| key.to_string()).collect())
+            .collect(),
+        _ => Vec::new(),
+    };
+    keys.into_iter()
+        .enumerate()
+        .flat_map(|(index, entry)| {
+            entry
+                .into_iter()
+                .filter(|key| !CAMERA_SYSTEM_KEYS.contains(&key.as_str()))
+                .map(move |key| format!("cameras.fallback[{index}].{key}"))
+        })
+        .collect()
 }
 
 fn create_temp_config_file(
@@ -1150,6 +1213,11 @@ impl std::fmt::Display for ConfigCommitUncertain {
 impl std::error::Error for ConfigCommitUncertain {}
 
 fn replace_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
+    let parent = persist_file_atomically(path, contents)?;
+    std::fs::File::open(parent)?.sync_all()
+}
+
+fn persist_file_atomically<'a>(path: &'a Path, contents: &str) -> std::io::Result<&'a Path> {
     let parent = path
         .parent()
         .map(|parent| {
@@ -1175,7 +1243,7 @@ fn replace_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
         .set_permissions(std::fs::Permissions::from_mode(mode))?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;
-    std::fs::File::open(parent)?.sync_all()
+    Ok(parent)
 }
 
 impl Config {
@@ -1329,44 +1397,11 @@ impl Config {
     pub fn save_to(&self, path: &str) -> anyhow::Result<()> {
         let path = Path::new(path);
         let existing = std::fs::read_to_string(path).ok();
-        let existing_mode = std::fs::metadata(path)
-            .ok()
-            .map(|meta| meta.permissions().mode() & 0o777);
-
-        let encoded = self
-            .rewrite_preserving_comments(existing.as_deref())
-            .unwrap_or_else(|| {
-                toml_edit::ser::to_string_pretty(self)
-                    .unwrap_or_else(|_| String::from("# unwritable\n"))
-            });
-        let parent = path
-            .parent()
-            .map(|parent| {
-                if parent.as_os_str().is_empty() {
-                    Path::new(".")
-                } else {
-                    parent
-                }
-            })
-            .context("配置路径必须有父目录")?;
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("配置路径必须包含有效文件名")?;
-        let mut file = create_temp_config_file(parent, file_name)
-            .with_context(|| format!("无法为 {} 创建临时配置文件", path.display()))?;
-        file.write_all(encoded.as_bytes())
-            .and_then(|_| file.flush())
-            .with_context(|| format!("写入配置文件失败：{}", path.display()))?;
-        let target_mode = existing_mode.unwrap_or(DEFAULT_CONFIG_MODE);
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(target_mode))
-            .with_context(|| format!("设置权限 {target_mode:o} 失败：{}", path.display()))?;
-        file.as_file()
-            .sync_all()
-            .with_context(|| format!("同步配置文件失败：{}", path.display()))?;
-        file.persist(path)
-            .map_err(|error| error.error)
+        let encoded = match self.rewrite_preserving_comments(existing.as_deref()) {
+            Some(encoded) => encoded,
+            None => toml_edit::ser::to_string_pretty(self).context("配置编码失败")?,
+        };
+        let parent = persist_file_atomically(path, &encoded)
             .with_context(|| format!("替换配置文件失败：{}", path.display()))?;
         std::fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
@@ -2190,6 +2225,34 @@ mod tests {
     }
 
     #[test]
+    fn unknown_keys_inside_fallback_cameras_are_reported() {
+        let contents = format!("{SURFACE_CAMERAS}emiter_enabled = true\n");
+        assert_eq!(
+            unknown_config_keys(&contents),
+            vec!["cameras.fallback[0].emiter_enabled".to_string()]
+        );
+    }
+
+    #[test]
+    fn every_camera_system_field_is_a_known_fallback_key() {
+        let system = CameraSystem {
+            rgb: "primary".into(),
+            ir: "/dev/video2".to_string(),
+            ir_frame_width: Some(340),
+            ir_frame_height: Some(340),
+            emitter_enabled: true,
+            ir_source_marker: Some("marker".to_string()),
+            ir_source_driver: Some("driver".to_string()),
+        };
+        let doc = toml_edit::ser::to_document(&system).unwrap();
+        let mut keys: Vec<&str> = doc.as_table().iter().map(|(key, _)| key).collect();
+        let mut known = CAMERA_SYSTEM_KEYS.to_vec();
+        keys.sort();
+        known.sort();
+        assert_eq!(keys, known);
+    }
+
+    #[test]
     fn an_unknown_table_is_reported() {
         assert_eq!(
             unknown_config_keys("[storrage]\nencrypt_templates = true\n"),
@@ -2236,6 +2299,20 @@ mod tests {
         let auth: AuthConfig = toml_edit::de::from_str("").unwrap();
         assert!(!auth.require_confirmation_lock_screen);
         assert!(auth.require_confirmation_elevation);
+    }
+
+    #[test]
+    fn ssh_trusted_hosts_match_exactly_or_by_wildcard() {
+        let auth: AuthConfig = toml_edit::de::from_str("").unwrap();
+        assert!(!auth.trusts_ssh_host("192.0.2.10"));
+        let auth: AuthConfig =
+            toml_edit::de::from_str("ssh_trusted_hosts = [\"192.0.2.10\"]\n").unwrap();
+        assert!(auth.trusts_ssh_host("192.0.2.10"));
+        assert!(!auth.trusts_ssh_host("192.0.2.100"));
+        let auth: AuthConfig = toml_edit::de::from_str("ssh_trusted_hosts = [\"*\"]\n").unwrap();
+        assert!(auth.trusts_ssh_host("198.51.100.7"));
+        let auth: AuthConfig = toml_edit::de::from_str("ssh_trusted_hosts = [\"\"]\n").unwrap();
+        assert!(!auth.trusts_ssh_host(""));
     }
 
     #[test]
@@ -2465,6 +2542,7 @@ mod tests {
             },
             auth: AuthConfig {
                 abort_if_ssh: true,
+                ssh_trusted_hosts: vec!["192.0.2.10".to_string()],
                 abort_if_lid_closed: false,
                 abort_before_first_resume: true,
                 require_confirmation_lock_screen: true,
@@ -2522,6 +2600,7 @@ mod tests {
         assert!(!loaded.cameras.auto_rotate);
         assert_eq!(loaded.cameras.fallback, config.cameras.fallback);
         assert!(loaded.auth.abort_if_ssh);
+        assert_eq!(loaded.auth.ssh_trusted_hosts, ["192.0.2.10"]);
         assert!(!loaded.auth.abort_if_lid_closed);
         assert!(loaded.auth.abort_before_first_resume);
         assert!(loaded.auth.require_confirmation_lock_screen);

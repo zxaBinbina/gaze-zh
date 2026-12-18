@@ -116,6 +116,7 @@ impl From<DbusAuthConfig> for AuthConfig {
     fn from(auth: DbusAuthConfig) -> Self {
         Self {
             abort_if_ssh: auth.abort_if_ssh,
+            ssh_trusted_hosts: Vec::new(),
             abort_if_lid_closed: auth.abort_if_lid_closed,
             abort_before_first_resume: auth.abort_before_first_resume,
             require_confirmation_lock_screen: auth.require_confirmation_lock_screen,
@@ -562,6 +563,7 @@ pub async fn gazed_unit_state_on(connection: &zbus::Connection) -> anyhow::Resul
 /// Verification client deadline; the daemon expires first.
 /// Reaching this deadline means it stopped answering, not that it rejected a face.
 pub const VERIFY_CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub const ENROLLMENT_CLIENT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(240);
 
 pub fn verify_client_timeout(cameras: &CameraConfig) -> std::time::Duration {
     VERIFY_CLIENT_TIMEOUT + cameras.fallback_budget()
@@ -628,10 +630,7 @@ pub fn benchmark_from_reply(
 pub async fn try_load_config_from_daemon(proxy: &GazeProxy<'_>) -> anyhow::Result<Option<Config>> {
     let raw = match raw_property(proxy, "Config").await {
         Ok(raw) => raw,
-        Err(e) => {
-            let message = format!("无法读取配置属性：{e}");
-            return Err(anyhow::Error::new(e).context(message));
-        }
+        Err(e) => return Err(anyhow::Error::new(e).context("无法读取配置属性")),
     };
     config_from_property(raw)
 }
@@ -707,11 +706,10 @@ pub async fn load_config_with_keyring_from_daemon(
         Ok(text) => config_from_toml(&text)?,
         Err(error) if dbus_is_unknown_method(&error) => load_config_from_daemon(proxy).await?,
         Err(error) => {
-            let message = format!("读取配置失败：{error}");
-            return Err(anyhow::Error::new(error).context(message));
+            return Err(anyhow::Error::new(error).context("读取配置失败"));
         }
     };
-    let supported = match proxy.keyring_enabled().await {
+    let gnome = match proxy.keyring_enabled().await {
         Ok(enabled) => {
             config.storage.unlock_gnome_keyring = enabled;
             true
@@ -740,13 +738,7 @@ pub async fn load_config_with_keyring_from_daemon(
             return Err(anyhow::anyhow!("无法读取红外画面尺寸：{error}"));
         }
     }
-    Ok((
-        config,
-        KeyringSupport {
-            gnome: supported,
-            kwallet,
-        },
-    ))
+    Ok((config, KeyringSupport { gnome, kwallet }))
 }
 
 async fn apply_ir_frame_size_to_daemon(
@@ -820,25 +812,11 @@ impl ActiveSession {
     }
 }
 
-pub async fn get_active_session_uid() -> anyhow::Result<u32> {
-    Ok(get_active_session_uid_and_class().await?.0)
-}
-
-pub async fn get_active_session_uid_and_class() -> anyhow::Result<(u32, String)> {
-    let session = get_active_session().await?;
-    Ok((session.uid, session.class))
-}
-
 pub async fn active_session_uid_and_class_on(
     connection: &zbus::Connection,
 ) -> anyhow::Result<(u32, String)> {
     let session = active_session_on(connection).await?;
     Ok((session.uid, session.class))
-}
-
-pub async fn get_active_session() -> anyhow::Result<ActiveSession> {
-    let connection = zbus::Connection::system().await?;
-    active_session_on(&connection).await
 }
 
 /// `Ok(None)` means logind answered and the seat has no active session. `Err` means the lookup
@@ -951,10 +929,13 @@ pub async fn session_paths_on(connection: &zbus::Connection) -> anyhow::Result<V
         .collect())
 }
 
-pub async fn uid_has_live_remote_session_on(
+/// The `RemoteHost` of the first live remote session of `uid` from a host `trusted` does not
+/// accept, or `None` when there is no such session. An empty host means it could not be read.
+pub async fn uid_remote_session_host_on(
     connection: &zbus::Connection,
     uid: u32,
-) -> anyhow::Result<bool> {
+    trusted: impl Fn(&str) -> bool,
+) -> anyhow::Result<Option<String>> {
     let proxy = zbus::Proxy::new(
         connection,
         "org.freedesktop.login1",
@@ -968,18 +949,30 @@ pub async fn uid_has_live_remote_session_on(
         if session_uid != uid || session_is_closing(connection, &path).await {
             continue;
         }
-        let session = zbus::Proxy::new(
+        let host = match zbus::Proxy::new(
             connection,
             "org.freedesktop.login1",
             path,
             "org.freedesktop.login1.Session",
         )
-        .await?;
-        if session.get_property::<bool>("Remote").await? {
-            return Ok(true);
+        .await
+        {
+            Ok(session) => {
+                if !session.get_property::<bool>("Remote").await.unwrap_or(true) {
+                    continue;
+                }
+                session
+                    .get_property::<String>("RemoteHost")
+                    .await
+                    .unwrap_or_default()
+            }
+            Err(_) => String::new(),
+        };
+        if !trusted(&host) {
+            return Ok(Some(host));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Treats an unreadable session as live, so a failed lookup keeps the seat looking occupied.
@@ -1526,6 +1519,7 @@ mod tests {
         config.liveness.ir_threshold = 0.6;
         config.auth.require_attention = true;
         config.auth.prewarm_ir_on_resume = true;
+        config.auth.ssh_trusted_hosts = vec!["192.0.2.10".to_string()];
         config.cameras.auto_rotate = false;
         config.cameras.allow_nonphysical_rgb = true;
         config.cameras.ir_source_marker = Some("/run/ir-bridge".to_string());
@@ -1553,6 +1547,7 @@ mod tests {
         assert_eq!(decoded.liveness.ir_threshold, 0.6);
         assert!(decoded.auth.require_attention);
         assert!(decoded.auth.prewarm_ir_on_resume);
+        assert_eq!(decoded.auth.ssh_trusted_hosts, ["192.0.2.10"]);
         assert!(!decoded.cameras.auto_rotate);
         assert!(decoded.cameras.allow_nonphysical_rgb);
         assert_eq!(

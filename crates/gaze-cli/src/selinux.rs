@@ -61,10 +61,15 @@ pub fn load_module(module: &str) -> anyhow::Result<()> {
         "{path} 不存在；请重新安装 Gaze 软件包"
     );
     let output = Command::new("semodule").arg("-i").arg(&path).output()?;
+    let text = if output.stderr.is_empty() {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
     anyhow::ensure!(
         output.status.success(),
         "{}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        String::from_utf8_lossy(text).trim()
     );
     Ok(())
 }

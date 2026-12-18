@@ -80,6 +80,9 @@ impl LivenessDetector {
         if data.len() != 3 {
             anyhow::bail!("活体检测模型输出了 {} 个分数，预期为 3", data.len());
         }
+        if data.iter().any(|logit| !logit.is_finite()) {
+            anyhow::bail!("活体检测模型生成了非有限数值的分数");
+        }
         let max = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let first_attack = (data[0] - max).exp();
         let live = (data[1] - max).exp();
@@ -241,6 +244,9 @@ pub fn crop_face(
     img: &impl GenericImageView<Pixel = Rgb<u8>>,
     bbox: [f32; 4],
 ) -> anyhow::Result<RgbImage> {
+    if bbox.iter().any(|value| !value.is_finite()) {
+        anyhow::bail!("人脸裁剪范围无效");
+    }
     let [x1, y1, x2, y2] = bbox;
     let width = x2 - x1;
     let height = y2 - y1;

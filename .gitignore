@@ -29,3 +29,6 @@ docs/archive/
 # Local development assets and Nix build outputs
 references/
 /build/
+
+# Local assistant workspace state
+.workbuddy/

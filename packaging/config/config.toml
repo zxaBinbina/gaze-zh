@@ -65,6 +65,10 @@ auto_rotate = true
 
 [auth]
 abort_if_ssh = true
+# 对 sudo、polkit 等提权操作，存在远程会话时 abort_if_ssh 也会禁用人脸认证。
+# 来自受信任主机的会话（logind 的 RemoteHost，通常为 IP 地址）不计入此检查。
+# "*" 信任所有主机；仅添加与本机桌面同等可信的主机。
+# ssh_trusted_hosts = ["192.168.1.20"]
 abort_if_lid_closed = true
 # 设备至少挂起并恢复一次之前跳过人脸认证。启动后首次解锁使用密码，
 # 从而解锁 GNOME 会话钥匙环；之后每次挂起恢复可使用人脸解锁。

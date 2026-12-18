@@ -341,7 +341,10 @@ pub(super) async fn check_daemon(
         Ok(Ok(faces)) if faces.is_empty() => report.warning(
             "录入",
             format!("{username} 尚未录入人脸"),
-            "运行 `gaze add-face default`。",
+            format!(
+                "运行 `gaze add-face {}default`。",
+                crate::user_flag(username)
+            ),
         ),
         Ok(Ok(faces)) => {
             report.pass("录入", format!("{username} 已录入 {} 张人脸", faces.len()));
@@ -360,7 +363,10 @@ pub(super) async fn check_daemon(
                     report.warning(
                         "录入覆盖情况",
                         format!("部分人脸缺少 {spectra} 采集数据"),
-                        "对缺少已配置摄像头采集数据的人脸运行 `gaze refine-face <name>`。",
+                        format!(
+                            "对缺少已配置摄像头采集数据的人脸运行 `gaze refine-face {}<name>`。",
+                            crate::user_flag(username)
+                        ),
                     );
                 } else {
                     report.pass("录入覆盖情况", "所有人脸均包含已配置摄像头的采集数据");
@@ -370,12 +376,18 @@ pub(super) async fn check_daemon(
         Ok(Err(err)) if dbus_is_file_not_found(&err) => report.warning(
             "录入",
             format!("{username} 尚未录入人脸"),
-            "运行 `gaze add-face default`。",
+            format!(
+                "运行 `gaze add-face {}default`。",
+                crate::user_flag(username)
+            ),
         ),
         Ok(Err(err)) => report.error(
             "录入",
             format!("无法列出 {username} 的人脸：{}", dbus_error_message(&err)),
-            "运行 `gaze list-faces` 并查看后台服务日志。",
+            format!(
+                "运行 `{}` 并查看后台服务日志。",
+                format!("gaze list-faces {}", crate::user_flag(username)).trim_end()
+            ),
         ),
         Err(_) => report.error(
             "录入",
@@ -442,9 +454,9 @@ pub(super) async fn check_benchmark(report: &mut Report, proxy: &GazeProxy<'_>) 
             }
         }
         Ok(Ok(None)) => report.warning(
-            "性能测试",
+            "Benchmark",
             "当前后台服务返回的性能数据格式不受此版本支持",
-            "运行 `systemctl restart gazed` 重启服务。",
+            "运行 `sudo systemctl restart gazed` 重启服务。",
         ),
         Ok(Err(err)) => report.warning(
             "性能测试",

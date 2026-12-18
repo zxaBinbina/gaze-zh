@@ -190,7 +190,7 @@ pub(super) fn check_config_permissions(report: &mut Report, path: &Path) {
 
 pub(super) fn config_findings(config: &Config) -> Vec<Check> {
     let mut findings = Vec::new();
-    let mut error = |message: String, fix: &'static str| {
+    let mut error = |message: String, fix: &str| {
         findings.push(Check {
             level: Level::Error,
             name: "配置值",
@@ -214,7 +214,9 @@ pub(super) fn config_findings(config: &Config) -> Vec<Check> {
     if let Err(err) = config.enrollment.validate() {
         error(
             err.to_string(),
-            "将 enrollment.min_face_size_ratio 设为 0.10 至 0.75 之间的值。",
+            &format!(
+                "将 enrollment.min_face_size_ratio 设为 {MIN_ENROLLMENT_FACE_SIZE_RATIO:.2} 至 {MAX_ENROLLMENT_FACE_SIZE_RATIO:.2} 之间的值。"
+            ),
         );
     }
     if let Err(err) = config.cameras.validate() {
@@ -272,7 +274,9 @@ pub(super) fn config_findings(config: &Config) -> Vec<Check> {
                     "liveness.threshold 必须介于 {MIN_LIVENESS_THRESHOLD} 和 {MAX_LIVENESS_THRESHOLD} 之间，当前为 {}",
                     config.liveness.threshold
                 ),
-                "将 liveness.threshold 设为 0.10 至 1.0 之间的值。",
+                &format!(
+                    "将 liveness.threshold 设为 {MIN_LIVENESS_THRESHOLD:.2} 至 {MAX_LIVENESS_THRESHOLD:.1} 之间的值。"
+                ),
             );
         }
         if !config.liveness.max_seconds.is_finite()
@@ -284,7 +288,9 @@ pub(super) fn config_findings(config: &Config) -> Vec<Check> {
                     "liveness.max_seconds 必须介于 {MIN_LIVENESS_MAX_SECONDS} 和 {MAX_LIVENESS_MAX_SECONDS} 之间，当前为 {}",
                     config.liveness.max_seconds
                 ),
-                "将 liveness.max_seconds 设为 0.2 至 30.0 之间的值（默认为 2.0）。",
+                &format!(
+                    "将 liveness.max_seconds 设为 {MIN_LIVENESS_MAX_SECONDS:.1} 至 {MAX_LIVENESS_MAX_SECONDS:.1} 之间的值（默认为 {DEFAULT_LIVENESS_MAX_SECONDS:.1}）。"
+                ),
             );
         }
         if config.liveness.ir_model
@@ -297,7 +303,9 @@ pub(super) fn config_findings(config: &Config) -> Vec<Check> {
                     "liveness.ir_threshold 必须在 {MIN_LIVENESS_THRESHOLD} 到 {MAX_LIVENESS_THRESHOLD} 之间，当前为 {}",
                     config.liveness.ir_threshold
                 ),
-                "将 liveness.ir_threshold 设为 0.10 到 1.0 之间的值（默认为 0.5）。",
+                &format!(
+                    "将 liveness.ir_threshold 设为 {MIN_LIVENESS_THRESHOLD:.2} 至 {MAX_LIVENESS_THRESHOLD:.1} 之间的值（默认为 {DEFAULT_IR_LIVENESS_THRESHOLD:.1}）。"
+                ),
             );
         }
     }
@@ -393,7 +401,10 @@ pub(super) fn config_findings(config: &Config) -> Vec<Check> {
             level: Level::Warning,
             name: "录入数量限制",
             message: "max_templates 为零，已禁用模板淘汰".to_string(),
-            fix: Some("将 enrollment.max_templates 设为正数（默认为 2）。".into()),
+            fix: Some(format!(
+                "将 enrollment.max_templates 设为正数（默认为 {}）。",
+                Config::default().enrollment.max_templates
+            )),
         });
     }
 

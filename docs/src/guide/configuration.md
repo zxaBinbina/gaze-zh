@@ -200,7 +200,7 @@ for example because a video call already holds it. In that case Gaze logs the
 camera error and keeps going with IR instead of falling back to your password.
 `and` still fails, since it always needs both spectra.
 
-RGB that finds no face at all for a second counts as too dark too. Some cameras,
+RGB that finds no face at all for half a second counts as too dark too. Some cameras,
 such as libcamera sources on Intel IPU6 laptops, raise their gain in a dark room
 until the noise is brighter than `dark_luma_threshold`, so the frame never
 measures as dark. If RGB sees a face that does not match, IR alone is still not
@@ -574,6 +574,7 @@ Gaze skips face authentication in sessions where the camera is unlikely or unsaf
 ```toml
 [auth]
 abort_if_ssh = true
+ssh_trusted_hosts = []
 abort_if_lid_closed = true
 abort_before_first_resume = false
 require_confirmation_lock_screen = false
@@ -585,7 +586,16 @@ start_delay_ms = 0
 start_delay_scope = "screen_lock"
 ```
 
-`abort_if_ssh` asks logind whether the D-Bus caller's session is remote, falling back to the caller process environment and ancestry where logind is unreachable. For elevation prompts (`sudo`, `su`, `doas`, `run0`, polkit and `pkexec`) it also refuses face authentication while the user has any open remote login session. A command started over SSH can reach those prompts through a process outside the SSH session, such as a tmux server started at the desk, `systemd-run --user`, or polkit's socket-activated agent helper, and the camera would see whoever sits at the desk. Lock screens and login greeters are not affected. While you are signed in over SSH, `sudo` at the desk asks for your password. `abort_if_lid_closed` reads ACPI lid state when available and is ignored on systems without a lid sensor. When logind is configured to suspend on lid close, a closed lid holds the attempt for up to 3 seconds instead of refusing it outright: if the suspend starts, face authentication resumes after wake rather than failing in the locker that came up on lid close. See [Suspend during an attempt](/guide/how-it-works#suspend-during-an-attempt).
+`abort_if_ssh` asks logind whether the D-Bus caller's session is remote, falling back to the caller process environment and ancestry where logind is unreachable. For elevation prompts (`sudo`, `su`, `doas`, `run0`, polkit and `pkexec`) it also refuses face authentication while the user has any open remote login session. A command started over SSH can reach those prompts through a process outside the SSH session, such as a tmux server started at the desk, `systemd-run --user`, or polkit's socket-activated agent helper, and the camera would see whoever sits at the desk. Lock screens and login greeters are not affected. While you are signed in over SSH, `sudo` at the desk asks for your password.
+
+Some remote sessions are not you: a monitoring or backup script on another machine of yours that keeps an SSH connection open (an OpenSSH `ControlPersist` master never closes while it is reused), or an editor's remote extension. Such a session switches face authentication for elevation off for as long as it stays open. `ssh_trusted_hosts` lists hosts you trust: remote sessions from them do not count for this check. Hosts are matched against logind's `RemoteHost`, usually the client's IP address: `loginctl show-session <id> -p RemoteHost` shows it, and the refusal in `journalctl -u gazed` names the host that caused it. List IP addresses rather than names: with `UseDNS yes` in `sshd_config`, `RemoteHost` holds the client's reverse DNS name, which is compared exactly (case included) and is only as trustworthy as that DNS. `"*"` trusts every host, which checks only the session the prompt runs in. Only list hosts you trust as much as the desk itself: a login from a listed host can reach an elevation prompt at the desk the same way as above. The list never lets a prompt that runs inside an SSH session through, and it is not shown in the desktop settings.
+
+```toml
+[auth]
+ssh_trusted_hosts = ["192.168.1.20"]
+```
+
+`abort_if_lid_closed` reads ACPI lid state when available and is ignored on systems without a lid sensor. When logind is configured to suspend on lid close, a closed lid holds the attempt for up to 3 seconds instead of refusing it outright: if the suspend starts, face authentication resumes after wake rather than failing in the locker that came up on lid close. See [Suspend during an attempt](/guide/how-it-works#suspend-during-an-attempt).
 
 Aborting face authentication when you type a password is not a key in this file. It is a property of the PAM stack: [simultaneous mode](/guide/pam#what-gaze-installs) (`pam_gaze.so simultaneous`) stands Gaze down as soon as you submit a password, and [retry mode](/guide/pam#retry-after-a-rejected-password) (`pam_gaze.so retry`) gives face authentication one more attempt if that password turns out to be wrong.
 
@@ -895,7 +905,7 @@ Someone can hold your laptop up to your face, but they cannot make you type a pa
 
 How it works:
 
-- After your face matches, Gaze runs a small local open/closed eye classifier ([Intel Open Model Zoo `open-closed-eye-0001`](https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/public/open-closed-eye-0001), about 46 KB, Apache-2.0) on each eye. It downloads into `/var/cache/gaze` the first time duress is enabled.
+- After your face matches, Gaze runs a small local open/closed eye classifier ([Intel Open Model Zoo `open-closed-eye-0001`](https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/public/open-closed-eye-0001), about 46 KB, Apache-2.0) on each eye. It downloads into `/var/cache/gaze` the first time duress is enabled. If it cannot load, face authentication fails closed and falls through to the password.
 - A matched frame where either eye is closed never unlocks. That alone means a blink cannot let a coerced unlock through.
 - If an eye stays closed for `hold_ms`, Gaze rejects the attempt and locks face authentication for that user. While locked, face unlock reports itself as unavailable and falls straight through to the password prompt without touching the camera.
 - The lock is stored in `/var/lib/gaze/duress`, so a reboot or daemon restart does not clear it.
@@ -922,3 +932,11 @@ Limits to be aware of:
 4. If photo or screen spoofing is a concern, keep `[liveness] enabled = true`
 5. If false accepts are too high, switch to `high`
 6. If false rejects are too high, run `gaze refine-face default`
+
+## 上游同步后的中文版提示
+
+中文版 v0.6.2 保留中文 CLI、PAM 提示及 KRDP 登录兼容处理。`gaze doctor` 在 `sudo` 下跳过当前用户的 GNOME 扩展设置检查，避免误读 root 的设置；请不使用 `sudo` 再运行一次以检查桌面集成。录入与人脸管理的修复建议会包含所检查用户的 `--user` 参数。
+
+当 `[auth]` 中的 `abort_if_ssh = true` 时，提权认证还会检查该用户的其他远程会话。可在文件中设置 `ssh_trusted_hosts = ["192.168.1.20"]` 排除可信主机的会话；按 logind 的 `RemoteHost` 精确匹配，通常应填写 IP 地址。`"*"` 表示信任所有远程主机，空字符串不会匹配。此设置不允许在 SSH 会话内使用本机摄像头认证，也不显示在桌面设置页中。修改后重启 `gazed`。
+
+启用胁迫检测或注视检测后，如果眼部状态模型无法加载，人脸认证会保持禁用并回退到密码。双摄像头匹配失败时，中文诊断会区分活体检测失败、注视检测失败和另一摄像头未匹配。

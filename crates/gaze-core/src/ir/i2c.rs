@@ -97,10 +97,11 @@ impl I2cEmitter {
         let readback = self.read_register(fd)?;
         if readback & profile.mask != wanted {
             anyhow::bail!(
-                "I2C 发射器寄存器 0x{:04x}（地址 0x{:02x}，总线 {}）写入 0x{next:02x} 后读回 0x{readback:02x}",
+                "I2C 发射器寄存器 0x{:04x}（地址 0x{:02x}，总线 {}）读回 0x{readback:02x}，在掩码 0x{:02x} 下应为 0x{wanted:02x}",
                 profile.register,
                 profile.address,
-                self.bus
+                self.bus,
+                profile.mask
             );
         }
         Ok(())

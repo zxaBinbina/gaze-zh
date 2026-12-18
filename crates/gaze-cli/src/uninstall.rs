@@ -492,6 +492,10 @@ pub fn handle_uninstall(yes: bool, keep_data: bool, dry_run: bool) -> anyhow::Re
     }
 
     if !yes {
+        anyhow::ensure!(
+            crate::interactive_terminal(),
+            "gaze uninstall 需要确认；在无终端环境下请传入 --yes"
+        );
         let theme = ChineseTheme::default();
         let proceed = Select::with_theme(&theme)
             .with_prompt("继续卸载？")
@@ -604,7 +608,7 @@ mod tests {
             "移除 apt 软件包",
             "移除分层软件包",
             "停止并禁用后台服务",
-            "Remove desktop settings",
+            "移除 GDM dconf 覆盖设置",
         ] {
             let plan = vec![
                 (label, "fail".into()),

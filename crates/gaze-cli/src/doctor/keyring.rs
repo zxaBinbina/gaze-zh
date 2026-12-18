@@ -415,10 +415,7 @@ pub(super) fn report_greeter_keyring_policy(report: &mut Report, policy: ModuleS
 
 pub(super) fn report_keyring_record(report: &mut Report, username: &str, state: Option<bool>) {
     match state {
-        Some(true) => report.pass(
-            "密钥环",
-            format!("{username} 已录入 TPM 保护的密钥环凭据"),
-        ),
+        Some(true) => report.pass("密钥环", format!("{username} 已录入 TPM 保护的密钥环凭据")),
         Some(false) => report.warning(
             "密钥环",
             format!("GNOME 密钥环解锁已启用，但 {username} 尚未录入凭据"),
@@ -427,7 +424,7 @@ pub(super) fn report_keyring_record(report: &mut Report, username: &str, state: 
         None => report.warning(
             "密钥环",
             format!(
-                "{GDM_FACE_PAM_SERVICE} 配置已传递令牌，但没有 root 权限，无法检查 {username} 是否已录入凭据"
+                "登录 PAM 配置已传递令牌，但没有 root 权限，无法检查 {username} 是否已录入凭据"
             ),
             "运行 `sudo gaze doctor` 检查凭据记录。",
         ),

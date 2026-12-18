@@ -63,12 +63,13 @@ const VERIFY_RGB_FACELESS_GRACE: Duration = Duration::from_millis(500);
 const DURESS_LOCKED_DIAGNOSTIC: &str =
     "收到胁迫信号后，人脸认证已锁定。请使用密码登录，或运行 `gaze duress --clear`。";
 const LID_CLOSED_DIAGNOSTIC: &str = "笔记本盖已合上，已跳过人脸认证。";
-const DURESS_MODEL_MISSING_DIAGNOSTIC: &str =
-    "已启用胁迫检测，但眼部模型无法加载，因此闭眼不会锁定人脸认证。请查看 `journalctl -u gazed`。";
+const DURESS_MODEL_MISSING_DIAGNOSTIC: &str = "已启用胁迫检测，但眼部模型无法加载，模型加载成功前人脸认证将保持禁用。请查看 `journalctl -u gazed`。";
 const ATTENTION_MODEL_MISSING_DIAGNOSTIC: &str = "已启用注视检测，但眼部模型无法加载，模型加载成功前人脸认证将保持禁用。请查看 `journalctl -u gazed`。";
 const ATTENTION_HELD_DIAGNOSTIC: &str = "人脸已匹配。请睁眼看向摄像头以继续。";
 const ATTENTION_GATE_DIAGNOSTIC: &str =
     "人脸已匹配，但未检测到睁眼正对摄像头。请看向屏幕后重试，或关闭 auth.require_attention。";
+const OTHER_CAMERA_NO_MATCH_DIAGNOSTIC: &str =
+    "一个摄像头已匹配人脸，但另一个摄像头未能识别。请重试，或运行 `gaze doctor` 检查两个摄像头。";
 const LIVENESS_GATE_DIAGNOSTIC: &str =
     "人脸匹配成功，但未通过活体检测。请稍微移动后重试，或降低 liveness.threshold。";
 const VERIFY_NO_FACE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -212,6 +213,32 @@ fn forget_pam_internal_sender(
         !senders.is_empty()
     });
     removed
+}
+
+fn add_pam_internal_service(
+    sets: &mut HashMap<u32, HashMap<String, std::collections::HashSet<String>>>,
+    owner: u32,
+    sender: String,
+    service: String,
+) {
+    sets.entry(owner)
+        .or_default()
+        .entry(sender)
+        .or_default()
+        .insert(service);
+}
+
+fn remove_pam_internal_service(
+    sets: &mut HashMap<u32, HashMap<String, std::collections::HashSet<String>>>,
+    owner: u32,
+    service: &str,
+) {
+    if let Some(senders) = sets.get_mut(&owner) {
+        for set in senders.values_mut() {
+            set.remove(service);
+        }
+        senders.retain(|_, set| !set.is_empty());
+    }
 }
 
 static CLAIM_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -941,7 +968,6 @@ mod tests {
         on_disk.storage.encrypt_templates = false;
         on_disk.liveness.enabled = true;
         let settings = ConfigState::new(on_disk);
-        assert!(!settings.read().await.storage.unlock_gnome_keyring);
         assert!(!settings.read().await.storage.unlock_gnome_keyring);
 
         let mut valid = Config::default();

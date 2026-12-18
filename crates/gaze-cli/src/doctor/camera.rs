@@ -260,7 +260,7 @@ fn check_ir_node(
         report.warning(
             ir_name,
             format!("{node} 是虚拟设备，无法验证其桥接来源"),
-            "无法读取配置文件；请运行 `sudo gaze doctor` 检查 cameras.ir_source_marker。",
+            "未检查配置文件（参见上方配置检查），因此无法验证 cameras.ir_source_marker。",
         );
         return;
     }

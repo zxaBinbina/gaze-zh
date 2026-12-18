@@ -39,7 +39,10 @@ pub fn enroll(username: &str, config: &Config, backend: Backend) -> anyhow::Resu
     let password = Zeroizing::new(
         dialoguer::Password::with_theme(&crate::i18n::ChineseTheme::default())
             .with_prompt(format!("{} 密码", backend.name()))
-            .with_confirmation("再次输入密码", "两次输入的密码不一致")
+            .with_confirmation(
+                format!("Confirm {} password", backend.name()),
+                "两次输入的密码不一致",
+            )
             .interact()?,
     );
     gaze_security::keyring::enroll_for(backend, username, password.as_bytes())?;

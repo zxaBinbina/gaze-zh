@@ -20,7 +20,7 @@ fn normalize_embedding(row: Array1<f32>) -> anyhow::Result<Array1<f32>> {
     let norm = row.dot(&row).sqrt();
     tracing::debug!("人脸识别器计算的特征向量范数：{}", norm);
     if norm == 0.0 || !norm.is_finite() {
-        anyhow::bail!("识别器生成了退化的特征向量（范数为零）");
+        anyhow::bail!("识别器生成了退化的特征向量（范数为零或非有限数值）");
     }
     Ok(row / norm)
 }
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn normalize_embedding_reports_why_a_degenerate_embedding_was_refused() {
         let err = normalize_embedding(Array1::zeros(4)).unwrap_err();
-        assert!(err.to_string().contains("范数为零"), "{err}");
+        assert!(err.to_string().contains("退化"), "{err}");
     }
 
     #[test]

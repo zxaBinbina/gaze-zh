@@ -5,6 +5,7 @@
 from pathlib import Path
 import hashlib
 import io
+import errno
 import json
 import os
 import pty
@@ -130,10 +131,14 @@ class Installer(unittest.TestCase):
                 if select.select([fd], [], [], 0.2)[0]:
                     try:
                         chunk = os.read(fd, 65536)
-                    except OSError:
-                        break
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        chunk = b''
                     if not chunk:
-                        break
+                        _, status = os.waitpid(pid, 0)
+                        pid = None
+                        return os.waitstatus_to_exitcode(status), output.decode(errors='replace')
                     output += chunk
                     count = output.count('请输入编号（1-7）：'.encode())
                     if count > prompts:
