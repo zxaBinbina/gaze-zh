@@ -256,15 +256,18 @@ main() {
         count=0
         # Older releases still use the original component filenames.
         legacy=$(printf '%s\n' "$component" | sed 's/^gaze-zh-/gaze-/')
-        for file in "$package_dir/$component"[-_][0-9]*."$extension" "$package_dir/$legacy"[-_][0-9]*."$extension"; do
-            [ "$legacy" != "$component" ] || [ "$count" -eq 0 ] || break
-            [ -f "$file" ] || continue
-            case "${file##*/}" in
-                *"$package_suffix") ;;
-                *) die "组件 $component 的 CPU 架构与本机不匹配。" ;;
-            esac
-            set -- "$@" "$file"
-            count=$((count + 1))
+        prefixes="$component"
+        [ "$legacy" = "$component" ] || prefixes="$prefixes $legacy"
+        for prefix in $prefixes; do
+            for file in "$package_dir/$prefix"[-_][0-9]*."$extension"; do
+                [ -f "$file" ] || continue
+                case "${file##*/}" in
+                    *"$package_suffix") ;;
+                    *) die "组件 $component 的 CPU 架构与本机不匹配。" ;;
+                esac
+                set -- "$@" "$file"
+                count=$((count + 1))
+            done
         done
         [ "$count" -eq 1 ] || die "组件 $component 的安装包缺失或不唯一。"
     done

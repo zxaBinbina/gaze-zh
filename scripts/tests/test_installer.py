@@ -78,7 +78,7 @@ class Installer(unittest.TestCase):
                                .replace('/run/ostree-booted', str(self.root / 'ostree-booted')))
         self.write_release('v0.4.1-zh.2', '0.4.1', '2')
 
-    def write_release(self, tag, version, revision, components=COMPONENTS):
+    def write_release(self, tag, version, revision, components=COMPONENTS, extra_core_version=None):
         checksums, assets = [], []
         for target in TARGETS:
             stem = f'gaze-zh-{tag.removeprefix("v")}-{target}'
@@ -86,6 +86,9 @@ class Installer(unittest.TestCase):
             names = [f'{name}_{version}-{revision}_{suffix}.deb' if target.startswith('ubuntu')
                      else f'{name}-{version}-{revision}.{suffix}.rpm' for name in components]
             files = {name: b'fixture package' for name in names}
+            if extra_core_version:
+                extra = f'gaze-zh_{extra_core_version}-{revision}_{suffix}.deb' if target.startswith('ubuntu') else f'gaze-zh-{extra_core_version}-{revision}.{suffix}.rpm'
+                files[extra] = b'older core package'
             files['SHA256SUMS'] = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n'
                                          for name, data in files.items()).encode()
             archive = self.root / 'downloads' / f'{stem}.tar.gz'
@@ -116,6 +119,13 @@ class Installer(unittest.TestCase):
         result = self.run_installer(args=('--profile=kde',))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('gaze-zh-kde', result.stderr)
+        self.assertFalse(any(call[0] == 'sudo' for call in self.calls()))
+
+    def test_multiple_core_versions_are_rejected(self):
+        self.write_release('v0.6.2-zh.2', '0.6.2', '2', extra_core_version='0.6.1')
+        result = self.run_installer(args=('--profile=cli',))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('组件 gaze-zh 的安装包缺失或不唯一', result.stderr)
         self.assertFalse(any(call[0] == 'sudo' for call in self.calls()))
 
     def run_installer(self, distro='fedora', version='44', arch='x86_64', desktop='KDE', args=('--profile=kde',), **extra):
