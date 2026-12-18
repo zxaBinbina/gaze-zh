@@ -4,8 +4,10 @@
 // Exercise the actual PAM messages and extension handlers together. In particular,
 // moving PAM source files upstream must not silently restore English prompts.
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {readFile, readdir} from 'node:fs/promises';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
 const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -200,4 +202,12 @@ test('CLI command descriptions and option help remain Chinese', async () => {
     assert.ok(descriptions.length > 30, 'cover the CLI command and option tree');
     for (const [, doc, help] of descriptions)
         assert.match(doc ?? help, /[\u4e00-\u9fff]/, doc ?? help);
+});
+
+test('Hyprlock removal displays the shipped Chinese notice', () => {
+    const path = new URL('../packaging/scriptlets/postrm-hyprlock.sh', import.meta.url);
+    const output = execFileSync('sh', [fileURLToPath(path), 'remove'], {encoding: 'utf8'});
+    assert.match(output, /PAM 服务已移除/);
+    assert.match(output, /hyprlock-gaze/);
+    assert.doesNotMatch(output, /service removed|will fall back/);
 });

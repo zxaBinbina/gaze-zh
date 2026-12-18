@@ -10,8 +10,7 @@ esac
 
 cat <<'EOF'
 
-Gaze hyprlock PAM service removed.
-If your hyprlock.conf still references module = hyprlock-gaze, hyprlock
-will fall back to its default PAM service. Update hyprlock.conf to remove
-the reference.
+Gaze 的 hyprlock PAM 服务已移除。
+如果 hyprlock.conf 仍引用 module = hyprlock-gaze，hyprlock 将回退到默认 PAM 服务。
+请更新 hyprlock.conf，移除此引用。
 EOF
