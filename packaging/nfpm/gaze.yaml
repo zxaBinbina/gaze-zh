@@ -18,8 +18,10 @@ license: "GPL-3.0-or-later"
 # managers replace the upstream package instead of attempting a file collision.
 replaces:
   - gaze
+  - gaze-bin
 conflicts:
   - gaze
+  - gaze-bin
 
 contents:
 ${OPENCV_CONTENTS}

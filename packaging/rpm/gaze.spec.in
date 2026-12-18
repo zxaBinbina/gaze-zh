@@ -17,8 +17,8 @@
 %global debug_package %{nil}
 
 Name:           gaze-zh
-Conflicts:       gaze
-Obsoletes:       gaze
+Conflicts:       gaze, gaze-bin
+Obsoletes:       gaze, gaze-bin
 Version:        ${VERSION}
 Release:        ${PACKAGE_RELEASE}%{?dist}
 Summary:        Gaze 守护进程、命令行和 PAM 集成
@@ -114,6 +114,8 @@ Gaze 是 Linux 人脸认证系统。此软件包包含 gazed 守护进程、gaze
 PAM 模块和针对发行版的 PAM 集成，用于将人脸认证接入系统认证栈。
 
 %package gui
+Conflicts:       gaze-gui, gaze-gui-bin
+Obsoletes:       gaze-gui, gaze-gui-bin
 Summary:        Gaze 的 GTK4/Adwaita 图形界面
 Recommends:     %{name}%{?_isa} = %{version}-%{release}
 %if 0%{?suse_version}
@@ -128,9 +130,11 @@ Requires:       pipewire-gstreamer
 
 %description gui
 Gaze 的图形化人脸录入和配置界面，通过系统总线与 gazed 通信。
-请同时安装核心 gaze 软件包。
+请同时安装核心 gaze-zh 软件包。
 
 %package gnome-extension
+Conflicts:       gaze-gnome-extension, gaze-gnome-extension-bin
+Obsoletes:       gaze-gnome-extension, gaze-gnome-extension-bin
 Summary:        Gaze 的 GNOME Shell 扩展
 Requires:       gnome-shell
 Recommends:     %{name}%{?_isa} = %{version}-%{release}
@@ -140,6 +144,8 @@ Recommends:     policycoreutils
 GNOME Shell 扩展及 GDM 集成，可从 GNOME 锁屏和登录界面启动人脸认证。
 
 %package cinnamon-extension
+Conflicts:       gaze-cinnamon-extension, gaze-cinnamon-extension-bin
+Obsoletes:       gaze-cinnamon-extension, gaze-cinnamon-extension-bin
 Summary:        Gaze 的 Cinnamon 扩展
 Requires:       cinnamon
 Recommends:     %{name}%{?_isa} = %{version}-%{release}
@@ -148,6 +154,8 @@ Recommends:     %{name}%{?_isa} = %{version}-%{release}
 为 Gaze 提供 PolKit 提权确认和锁屏认证集成的 Cinnamon 扩展。
 
 %package hyprlock
+Conflicts:       gaze-hyprlock, gaze-hyprlock-bin
+Obsoletes:       gaze-hyprlock, gaze-hyprlock-bin
 Summary:        Gaze 的 Hyprlock PAM 集成
 Recommends:     %{name}%{?_isa} = %{version}-%{release}
 
@@ -155,6 +163,8 @@ Recommends:     %{name}%{?_isa} = %{version}-%{release}
 让 hyprlock 使用 Gaze 进行独立人脸认证或与密码并行认证的 PAM 服务文件。
 
 %package omarchy
+Conflicts:       gaze-omarchy, gaze-omarchy-bin
+Obsoletes:       gaze-omarchy, gaze-omarchy-bin
 Summary:        Gaze 的 Omarchy Quickshell 锁屏集成
 Requires:       %{name}%{?_isa} = %{version}-%{release}
 Requires:       jq
@@ -164,6 +174,8 @@ Gaze 锁屏插件，提供独立的密码、指纹和人脸 PAM 认证。
 在已解锁的 Omarchy 桌面运行 gaze-omarchy enable 即可启用。
 
 %package kde
+Conflicts:       gaze-kde, gaze-kde-bin
+Obsoletes:       gaze-kde, gaze-kde-bin
 Summary:        Gaze 的 KDE Plasma 锁屏及系统设置集成
 Recommends:     %{name}%{?_isa} = %{version}-%{release}
 Requires:       kf6-kirigami
@@ -289,11 +301,23 @@ fi
 %postun
 %systemd_postun gazed.service
 
+%pretrans gnome-extension
+${SCRIPTLET_EXTENSION_PRETRANS}
+
+%posttrans gnome-extension
+${SCRIPTLET_EXTENSION_POSTTRANS}
+
 %post gnome-extension
 ${SCRIPTLET_EXTENSION_POST}
 
 %postun gnome-extension
 ${SCRIPTLET_EXTENSION_POSTUN}
+
+%pretrans kde
+${SCRIPTLET_KDE_PRETRANS}
+
+%posttrans kde
+${SCRIPTLET_KDE_POSTTRANS}
 
 %post kde
 ${SCRIPTLET_KDE_POST}

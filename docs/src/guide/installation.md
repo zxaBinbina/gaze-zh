@@ -1,354 +1,100 @@
 <!-- SPDX-FileCopyrightText: 2026 Gundu Labs -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Installation
+# 安装中文版
 
-Choose the installation method that suits your system. When you use the one-line installer, it detects your desktop and configures the matching integration where possible: GNOME lock screen authentication, the Cinnamon extension, KDE packages, or the Omarchy lock integration. On other desktops, it skips desktop-specific packages. Manual GNOME and Cinnamon installs require an extra step to enable the extension.
+从 [Gaze 中文版发行页](https://github.com/zxaBinbina/gaze-zh/releases/latest) 下载与你的系统及 CPU 架构匹配的压缩包。自 `v0.6.2-zh.2` 起，全部组件采用独立包名，避免被系统升级为官方组件。
 
-On x86_64 and arm64, the installer supports Ubuntu 24.04/25.10/26.04/26.10,
-Debian 13 and 14 (forky, currently testing), Fedora 42/43/44/45 and compatible
-distributions (including image-based OSTree systems such as Silverblue, Kinoite,
-and Bazzite), Arch Linux, and Arch-compatible AUR distributions such as Manjaro
-and CachyOS. openSUSE Tumbleweed is supported on x86_64.
+## 软件包与升级
 
-## Hardware requirements
+| 组件 | 中文版包名 | 旧组件包名 |
+| --- | --- | --- |
+| 主程序、CLI、PAM | `gaze-zh` | `gaze` |
+| 图形界面 | `gaze-zh-gui` | `gaze-gui` |
+| KDE Plasma | `gaze-zh-kde` | `gaze-kde` |
+| GNOME | `gaze-zh-gnome-extension` | `gaze-gnome-extension` |
+| Cinnamon | `gaze-zh-cinnamon-extension` | `gaze-cinnamon-extension` |
+| Hyprlock | `gaze-zh-hyprlock` | `gaze-hyprlock` |
+| Omarchy | `gaze-zh-omarchy` | `gaze-omarchy` |
 
-Default face storage requires a usable **TPM 2.0**. The one-line installer stops before installing on a fresh machine without a detected TPM. Enable TPM in firmware, or explicitly accept unencrypted face storage with:
+核心包必装，GUI 和桌面组件按需要选择。新包声明替换及冲突旧包，不提供旧包名。升级时同时选择核心包和已安装的组件。程序仍使用 `gaze`、`gaze-gui`、`gaze-kde-pam` 和 `gaze-omarchy` 命令；人脸模板、配置路径和认证接口兼容，无需清空数据。
 
-```bash
-curl -fsSL https://gaze.gundulabs.com/install.sh | sh -s -- --plaintext-templates
+RPM 更名事务会保留 KDE 的锁屏禁用、登录启用选择，以及 GNOME 的 GDM 覆盖设置。DEB 升级后运行 `gaze doctor` 检查桌面集成，如需恢复 KDE 登录认证，运行 `sudo gaze-kde-pam enable-login`。
+
+Omarchy 用户先在已解锁桌面运行 `gaze-omarchy disable`，升级后再运行 `gaze-omarchy enable`。旧包的卸载脚本会保护仍在使用的锁屏插件。
+
+## 支持的发行包
+
+| 系统 | 架构 | 格式 |
+| --- | --- | --- |
+| Ubuntu 24.04 | amd64、arm64 | DEB |
+| Linux Mint 22 | amd64，使用 Ubuntu 24.04 包 | DEB |
+| Fedora 44、45 | x86_64、aarch64 | RPM |
+| openSUSE Tumbleweed | x86_64 | RPM |
+| Arch Linux | x86_64 | pkg.tar.zst |
+
+Fedora 与 openSUSE 的 RPM 依赖及 PAM 配置不同，请按系统选择。Ubuntu 24.04 包不保证适用于其他 Debian 或 Ubuntu 版本。没有匹配包时，安装器会停止并显示本指南。OSTree 系统请按系统的分层软件包流程安装，自动安装器暂不支持。
+
+## 硬件要求
+
+x86_64 的推理运行时需要 AVX2，ARM64 不受此限制。默认的人脸模板加密需要可用的 TPM 2.0；新安装时如果 TPM 无法使用，后台服务会保持停止。可在固件中启用 TPM，或明确在 `/etc/gaze/config.toml` 中设置 `[storage] encrypt_templates = false`，接受未加密的存储。已有设置不会由包名更改重置。
+
+## 自动安装器
+
+```sh
+curl -fsSL https://zxabinbina.cc.cd/projects/gaze/install.sh | sh
 ```
 
-This flag is only for fresh installations. Existing encryption is managed in Settings. A detected but unusable TPM can still prevent startup; `gaze doctor` and the daemon log explain recovery.
+安装器按系统和架构匹配最新中文发行包，并显示组件菜单。检测到的桌面只用于标记推荐选项，最终由你选择。最后一项为“不安装 GUI，仅安装命令行”。在无终端环境下明确指定组件：
 
-### CPU requirement
-
-On x86_64, the `gazed` daemon requires **AVX2** (Intel Haswell and newer, roughly 2013 onward; AMD Excavator and newer, roughly 2015 onward). The ONNX Runtime it links issues AVX2 instructions during startup, so on an older CPU the daemon exits immediately rather than running degraded.
-
-Check before installing:
-
-```bash
-grep -qw avx2 /proc/cpuinfo && echo "AVX2 present" || echo "AVX2 missing"
+```sh
+curl -fsSL https://zxabinbina.cc.cd/projects/gaze/install.sh | sh -s -- --profile=kde
+curl -fsSL https://zxabinbina.cc.cd/projects/gaze/install.sh | sh -s -- --profile=cli
 ```
 
-Gaze's inference runtime needs AVX2 on x86_64; this requirement does not apply to
-arm64. If an x86_64 CPU does not support AVX2,
-the one-line installer stops before making system changes; package installs leave
-`gazed` stopped, though the CLI and PAM modules are still installed. `gaze doctor`
-reports the limitation as well. Face authentication on x86_64 requires AVX2;
-see [troubleshooting](./troubleshooting) for details.
+可选方案为 `kde`、`gnome`、`cinnamon`、`hyprlock`、`omarchy`、`gui` 和 `cli`。`--yes` 不会自动选择桌面组件；`--dry-run` 只检查，不安装。`--no-pam` 在安装前写入 PAM 自动配置禁用标记。安装器校验压缩包和组件文件的 SHA256，并兼容旧发行版的组件文件名。
 
-## Path A: one-line installer (recommended)
+## 手动安装
 
-```bash
-curl -fsSL https://gaze.gundulabs.com/install.sh | sh
+解压后在包内目录运行：
+
+```sh
+sha256sum -c SHA256SUMS
 ```
 
-The installer installs the daemon, CLI, and GUI, then selects desktop packages
-based on the detected session:
+按包内中文 `README.md` 的准确文件名安装。以下以 Fedora 的 KDE 方案为例：
 
-- GNOME: `gaze-gnome-extension`
-- Cinnamon: `gaze-cinnamon-extension`
-- KDE Plasma: `gaze-kde`
-- Quickshell Omarchy: `gaze-omarchy`
-- Hyprland with hyprlock: `gaze-hyprlock`
-
-The installer also configures package updates where needed and enables the `gazed` daemon. When supported, it enables lock screen face unlock or PolKit confirmation for your current user.
-
-Desktop integration depends on the session it detects. On KDE Plasma, it installs `gaze-kde` to wire up the lock screen; on Cinnamon, it installs `gaze-cinnamon-extension`. For Quickshell Omarchy, it selects `gaze-omarchy`; see the [Omarchy guide](/guide/omarchy) for setup instructions and supported versions. Other desktops do not receive desktop extension packages.
-
-On OSTree systems such as Silverblue, Bazzite, and Kinoite, the installer uses `rpm-ostree` to layer the packages. On openSUSE Tumbleweed, it uses `zypper` and Gaze's Tumbleweed-specific RPM repository.
-
-Desktop behavior:
-
-- CLI, GUI, and normal PAM prompts work without desktop extensions.
-- If the installer detects Cinnamon, it installs `gaze-cinnamon-extension` and enables it for the session.
-- If the installer detects KDE Plasma, it installs `gaze-kde` alongside the base packages, so the lock screen starts face authentication on its own and a Gaze page appears in System Settings.
-- On Quickshell Omarchy, it installs the Gaze lock plugin and enables it from the unlocked desktop user session.
-- If you later want GNOME or Cinnamon lock screen support, install the appropriate extension package manually from your desktop session.
-- GDM loads the extension from package defaults when the extension package is installed, but GDM login face authentication stays disabled unless you explicitly enable it.
-
-For non-interactive installs:
-
-```bash
-curl -fsSL https://gaze.gundulabs.com/install.sh | sh -s -- --yes
+```sh
+sudo dnf install ./gaze-zh-0.6.2-2.x86_64.rpm ./gaze-zh-gui-0.6.2-2.x86_64.rpm ./gaze-zh-kde-0.6.2-2.x86_64.rpm
 ```
 
-To install without adding Gaze to any PAM stack, pass `--no-pam`. The installer records the choice in `/etc/gaze/pam.optout`, and package upgrades leave PAM alone while that file exists. Delete it and re-run the installer to turn face authentication on for PAM.
+Ubuntu 用 `sudo apt install ./<文件名>.deb`，openSUSE 用 `sudo zypper install ./<文件名>.rpm`，Arch 用 `sudo pacman -U ./<文件名>.pkg.tar.zst`。每次选择当前需要的组件，不要一次安装全部桌面集成。
 
-```bash
-curl -fsSL https://gaze.gundulabs.com/install.sh | sh -s -- --no-pam
+## 桌面集成
+
+KDE Plasma 6 安装 `gaze-zh-kde` 后，可在系统设置搜索 Gaze，或运行 `kcmshell6 kcm_gaze`。锁屏和登录分别控制：
+
+```sh
+sudo gaze-kde-pam enable
+sudo gaze-kde-pam enable-login
 ```
 
-The installer runs as your normal user and asks for `sudo` when it needs it. As root it runs without `sudo`, except on Arch, where AUR helpers refuse to build as root. At the end it checks that the daemon is running and that a PAM service uses Gaze, and lists anything that needs attention instead of reporting success.
+Ubuntu 24.04 等较旧 KDE 环境使用打开 GTK 应用的设置入口。GNOME 与 Cinnamon 安装相应扩展后，在扩展设置中启用锁屏人脸认证；GDM 初始登录是独立选项。参见 [GNOME](/guide/gnome)、[Cinnamon](/guide/cinnamon) 和 [KDE](/guide/kde) 指南。
 
-On image-based Fedora (Silverblue, Kinoite, Bazzite), packages that cannot be applied live take effect after a reboot. The installer stages daemon startup for that boot. When PAM setup is enabled and the active authselect profile is compatible, it also stages selection of the Gaze profile; otherwise, follow its manual PAM configuration notice.
+Hyprlock 使用 `hyprlock-gaze` 或 `hyprlock-gaze-simultaneous` PAM 服务，参见 [Hyprland 指南](/guide/hyprland)。Omarchy 组件要求已有兼容的 Omarchy 环境，安装后以普通用户运行 `gaze-omarchy enable`，参见 [Omarchy 指南](/guide/omarchy)。
 
-## Path B: manual package install
+## 继续设置
 
-Use this if you prefer to configure package sources yourself. Debian/Ubuntu, Fedora-compatible systems, and openSUSE Tumbleweed use Gundu Labs repositories. Arch Linux and Arch-compatible distributions such as Manjaro and CachyOS use the AUR packages.
+安装或升级后重新登录或重启，然后以桌面用户运行：
 
-The AUR packages are built against current Arch Linux. Distributions that hold Arch packages back can briefly ship an OpenCV that does not match; see [library versions on Arch-compatible distributions](/guide/troubleshooting#aur-library-versions).
-
-Debian/Ubuntu packages are built per release, and each apt suite carries only the builds for that release: `noble` (Ubuntu 24.04), `questing` (Ubuntu 25.10), `resolute` (Ubuntu 26.04), `stonking` (Ubuntu 26.10), `trixie` (Debian 13), and `forky` (Debian 14). The snippet below picks the suite matching your system; installing another release's package leaves `gazed` unable to load its OpenCV libraries.
-
-Debian 14 (forky) is still testing, so its libraries keep moving. The `forky` packages are built against whatever OpenCV and GTK sonames testing carried at release time, and a soname bump in testing can leave `gazed` unable to start until the next Gaze release rebuilds against it. Reinstalling from the `forky` suite after such a bump picks up the rebuilt package.
-
-If you are replacing an existing manual repository configuration, remove the current repo files first:
-
-**Debian / Ubuntu:**
-```bash
-sudo rm -f /etc/apt/sources.list.d/gundulabs.list /usr/share/keyrings/gundulabs-archive-keyring.gpg
-```
-
-**Fedora and compatible DNF/rpm-ostree systems:**
-```bash
-sudo rm -f /etc/yum.repos.d/gundulabs.repo /etc/pki/rpm-gpg/RPM-GPG-KEY-gundulabs
-```
-
-**openSUSE Tumbleweed:**
-
-```bash
-sudo rm -f /etc/zypp/repos.d/gundulabs.repo /etc/pki/rpm-gpg/RPM-GPG-KEY-gundulabs
-```
-
-::: code-group
-
-```bash [Debian/Ubuntu]
-sudo mkdir -p --mode=0755 /usr/share/keyrings
-curl -fsSL https://packages.gundulabs.com/keys/gundulabs-repo.gpg \
-  | sudo tee /usr/share/keyrings/gundulabs-archive-keyring.gpg >/dev/null
-suite="$(. /etc/os-release && echo "${VERSION_CODENAME:-$UBUNTU_CODENAME}")"
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gundulabs-archive-keyring.gpg] https://packages.gundulabs.com/deb $suite main" \
-  | sudo tee /etc/apt/sources.list.d/gundulabs.list >/dev/null
-sudo apt update
-sudo apt install gaze gaze-gui
-```
-
-```bash [Fedora and compatible]
-sudo rpm --import https://packages.gundulabs.com/keys/gundulabs-repo.asc
-sudo tee /etc/yum.repos.d/gundulabs.repo >/dev/null <<'EOF'
-[gundulabs]
-name=Gundu Labs
-baseurl=https://packages.gundulabs.com/rpm/fedora/$releasever/$basearch
-enabled=1
-gpgcheck=1
-repo_gpgcheck=1
-gpgkey=https://packages.gundulabs.com/keys/gundulabs-repo.asc
-EOF
-sudo dnf makecache
-sudo dnf install gaze gaze-gui
-```
-
-```bash [Fedora OSTree (Silverblue / Bazzite / Kinoite)]
-sudo tee /etc/yum.repos.d/gundulabs.repo >/dev/null <<'EOF'
-[gundulabs]
-name=Gundu Labs
-baseurl=https://packages.gundulabs.com/rpm/fedora/$releasever/$basearch
-enabled=1
-gpgcheck=1
-repo_gpgcheck=1
-gpgkey=https://packages.gundulabs.com/keys/gundulabs-repo.asc
-EOF
-sudo rpm-ostree install gaze gaze-gui
-```
-
-```bash [Fedora via Copr]
-# Alternative to the Gundu Labs dnf repository above; do not enable both.
-# Copr builds and signs these packages on Fedora's own builders.
-sudo dnf install dnf-plugins-core
-sudo dnf copr enable @gundulabs/gaze
-sudo dnf install gaze gaze-gui
-```
-
-```bash [openSUSE Tumbleweed]
-sudo rpm --import https://packages.gundulabs.com/keys/gundulabs-repo.asc
-sudo tee /etc/zypp/repos.d/gundulabs.repo >/dev/null <<'EOF'
-[gundulabs]
-name=Gundu Labs
-baseurl=https://packages.gundulabs.com/rpm/opensuse/tumbleweed/$basearch
-enabled=1
-autorefresh=1
-type=rpm-md
-gpgcheck=1
-gpgkey=https://packages.gundulabs.com/keys/gundulabs-repo.asc
-EOF
-sudo zypper refresh
-sudo zypper install gaze gaze-gui
-```
-
-```bash [Arch Linux / Manjaro / CachyOS]
-# Requires an AUR helper such as yay or paru. yay shown here.
-yay -S --needed gaze-bin gaze-gui-bin
-```
-
-:::
-
-### Enable PAM on Fedora-compatible systems
-
-The Fedora RPM packages install Gaze's authselect profile, but a manual package
-install does not select it. After installing with DNF or Copr, inspect the
-active profile with `sudo authselect current`, then follow the [Fedora PAM
-instructions](/guide/pam#fedora-and-compatible-rpm-systems) if your existing
-authentication setup can use the Gaze profile.
-
-Selecting the Gaze profile with `--force` replaces the active profile and its
-feature selection. Review the current profile and features first; keep and
-re-enable any features you rely on. Do not switch from an `sssd` or other
-custom authentication profile blindly, since that can change how accounts
-authenticate. Preserve that backend and configure PAM deliberately instead.
-
-For Silverblue, Bazzite, Kinoite, and other OSTree systems, reboot after
-`rpm-ostree install` so the layered packages and authselect profile are present,
-then configure PAM as described above.
-
-### Enable PAM on openSUSE
-
-The openSUSE RPM ships a `pam-config` definition and enables Gaze for `sudo`,
-GDM, and other services that include `common-auth` in its post-install script.
-To reapply the setting manually after changing PAM modules, run:
-
-```bash
-sudo pam-config --add --gaze
-sudo pam-config --update
-```
-
-The one-line installer also reapplies this setting after the package install
-when `pam-config` is available.
-
-::: warning Arch: install the `-bin` packages, not the release artifacts
-On Arch, install Gaze only through the AUR packages above. The
-`gaze-*.pkg.tar.zst` files attached to each GitHub release are the inputs the
-AUR wrappers unpack, not a supported install path: they carry the plain package
-names `gaze` and `gaze-gui`, and an unrelated AUR package is also named `gaze`
-(a file watcher). Installing them with `pacman -U` leaves a foreign `gaze` that
-the next `yay -Syu` or `paru -Syu` silently "upgrades" to the unrelated package,
-removing `gazed`, the PAM modules, and the systemd unit. See
-[Gaze disappears after an AUR helper upgrade](/guide/troubleshooting#gaze-disappears-after-an-aur-helper-upgrade-arch-linux)
-if this already happened to you.
-:::
-
-## Path C: GUI-only via Flatpak
-
-The Flatpak is published to the Gundu Labs repository. The signing key and repo
-URL are embedded in the `.flatpakref`, so one command adds the remote and installs
-the app:
-
-```bash
-flatpak install --from https://packages.gundulabs.com/flatpak/com.gundulabs.Gaze.flatpakref
-```
-
-This installs the sandboxed Gaze GUI only. It talks to the `gazed` daemon on the system bus, so you still need to install one of the system packages (Path A or B) for the daemon and PAM integration. Use this path when you want the GUI updated independently of the system package.
-
-### Enable GNOME lock screen auth after manual install
-
-Only run this on GNOME desktops where you want face unlock from the lock screen. First install the extension package for your distro, then enable it for your user; package managers do not safely change per-user extension settings.
-
-::: code-group
-
-```bash [Debian/Ubuntu]
-sudo apt install gaze-gnome-extension
-```
-
-```bash [Fedora and compatible]
-sudo dnf install gaze-gnome-extension
-```
-
-```bash [openSUSE Tumbleweed]
-sudo zypper install gaze-gnome-extension
-```
-
-```bash [Arch Linux / Manjaro / CachyOS]
-yay -S --needed gaze-gnome-extension-bin
-```
-
-:::
-
-```bash
-gnome-extensions enable gaze@gundulabs.com
-gsettings set org.gnome.shell.extensions.gaze enable-face-authentication true
-```
-
-Reboot once after installing or updating the extension if the lock screen does not pick it up immediately. Run the two commands above from a session that started **after** the package was installed: GNOME Shell drops extension IDs it has not scanned yet, so enabling one from the session you installed in can look right and then be gone after the next logout. See [The extension disappears again after a logout](/guide/gnome#the-extension-disappears-again-after-a-logout).
-
-GDM login face authentication stays disabled unless you explicitly enable it; see the [GNOME Extension guide](/guide/gnome) before doing that.
-
-### KDE Plasma and other PAM-based desktops
-
-The one-line installer detects KDE Plasma and intentionally skips `gaze-gnome-extension`, because that package depends on GNOME Shell. It installs `gaze-kde` instead, which makes the KDE **lock screen** start face authentication on its own with no key press and adds a Gaze page to System Settings. Keep password fallback enabled while testing.
-
-The KDE **login greeter** (Plasma Login Manager, or SDDM) is a separate program with no up-front biometric slot upstream, so face authentication there starts when you submit the login form, exactly as a fingerprint reader does on the same screen. See the [KDE Plasma guide](/guide/kde#login-greeter).
-
-For other PAM-based desktops, use the base `gaze` package's PAM modules and see the [PAM guide](/guide/pam).
-
-### Omarchy Quickshell lock
-
-Use the [Omarchy guide](/guide/omarchy). The `gaze-omarchy` package provides independent face, password and fingerprint PAM conversations. After installation, run `gaze-omarchy enable` without sudo from your unlocked desktop. It supports Omarchy 4.6.0 and checks the shell files before enablement.
-
-### Enable face unlock for hyprlock
-
-On Hyprland using hyprlock, install the `gaze-hyprlock` package (auto-installed by the one-line installer when Hyprland is detected) and point hyprlock at the Gaze PAM service. See the [Hyprland guide](/guide/hyprland).
-
-## Path D: Nix and NixOS
-
-Gaze ships a Nix flake with packages and a NixOS module that sets up the
-daemon, D-Bus/polkit policies, and PAM declaratively:
-
-```nix
-# flake.nix inputs
-inputs.gaze.url = "github:GunduLabs/gaze";
-```
-
-```nix
-# NixOS configuration
-imports = [ inputs.gaze.nixosModules.default ];
-services.gaze = {
-  enable = true;
-  gui.enable = true;
-};
-```
-
-On non-NixOS systems with Nix or home-manager you can install the CLI and GUI
-from the flake, but the daemon and PAM integration still need a system package
-(Path A or B). See the [Nix & NixOS guide](/guide/nixos) for module options,
-GNOME/hyprlock integration, and home-manager usage.
-
-## Restart after install
-
-Reboot if packages were staged by OSTree or a new GNOME extension needs activation. The one-line installer reports this at the end. On Cinnamon, restart the desktop when requested; other installations can usually continue immediately.
-
-```bash
-sudo reboot
-```
-
-## Continue setup
-
-Run `gaze setup` as your desktop user to check the camera, enroll, test, and check desktop integration. You can also follow the checklist in `gaze-gui`. Advanced configuration is optional.
-
-## Verify installation
-
-```bash
-systemctl status gazed
-gaze --version
+```sh
+gaze setup
 gaze doctor
-gaze-gui --help
+gaze test --verbose
 ```
 
-Run `gaze doctor` as your desktop user. This lets it inspect your PipeWire session and desktop integration.
+GUI 通过 `gaze-gui` 启动。录入人脸、修改配置会请求管理员授权。若服务未启动，运行 `systemctl status gazed` 和 `journalctl -u gazed` 查找原因；参见 [故障排查](/guide/troubleshooting)。
 
-If the daemon is inactive, start and enable it with:
+## Nix 和源码构建
 
-```bash
-sudo systemctl enable --now gazed
-```
-
-## First run
-
-```bash
-gaze add-face default
-gaze test
-```
-
-## Development and source builds
-
-See the [Development guide](/guide/development) for source builds, tests, packaging, and Flatpak development workflows.
+本仓库的 Nix 软件包也使用 `gaze-zh` 前缀，原有 flake 属性名与 `services.gaze` 配置入口保持兼容。源码构建、PAM 依赖边界和测试流程参见 [开发指南](/guide/development)。

@@ -29,7 +29,7 @@ let
   ];
 in
 rustPlatform.buildRustPackage {
-  pname = "gaze";
+  pname = "gaze-zh";
   version = (builtins.fromTOML (builtins.readFile ../../Cargo.toml)).workspace.package.version;
 
   src = lib.fileset.toSource {

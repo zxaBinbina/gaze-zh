@@ -3,7 +3,7 @@
 
 # Select Tumbleweed's common-* and postlogin-* PAM files at build time.
 # Keeping a separate manifest prevents broken service files during upgrades.
-name: "gaze-gnome-extension"
+name: "gaze-zh-gnome-extension"
 arch: "${ARCH}"
 platform: "linux"
 version: "${VERSION}"
@@ -15,6 +15,14 @@ description: "Gaze 的 GNOME Shell 扩展"
 vendor: "Gundu Labs"
 homepage: "https://gaze.gundulabs.com"
 license: "GPL-3.0-or-later"
+
+# Use an independent package identity and replace the former component.
+replaces:
+  - gaze-gnome-extension
+  - gaze-gnome-extension-bin
+conflicts:
+  - gaze-gnome-extension
+  - gaze-gnome-extension-bin
 
 contents:
 ${LOCALE_CONTENTS}
@@ -51,6 +59,9 @@ ${LOCALE_CONTENTS}
       mode: 0644
 
 rpm:
+  scripts:
+    pretrans: "packaging/scriptlets/pretrans-zh-gnome.sh"
+    posttrans: "packaging/scriptlets/posttrans-zh-gnome.sh"
   signature:
     key_file: "${NFPM_SIGNING_KEY_FILE}"
 

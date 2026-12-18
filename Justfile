@@ -68,7 +68,7 @@ build-rust: prepare-ort prepare-opencv && _stage-opencv
     {{ opencv_env }} cargo build --locked -p gaze-cli {{ gui_pkg }} -p pam-gaze --release
     scripts/check-pam-link.sh target/release/libpam_gaze.so
 
-# Stage the gaze-kde System Settings files in dist/kcm
+# Stage the gaze-zh-kde System Settings files in dist/kcm
 [arg("format", pattern="deb|rpm|archlinux")]
 [group("build")]
 build-kcm format="rpm":
@@ -236,7 +236,7 @@ _nfpm config format:
             archlinux) KCM_DEPENDS=$(printf '      - %s\n' kcmutils kirigami) ;;
             esac
         else
-            KCM_RECOMMENDS="      - gaze-gui"
+            KCM_RECOMMENDS="      - gaze-zh-gui"
         fi
     fi
 
@@ -453,6 +453,36 @@ _verify-package format:
         pkg=$(locate "$1")
         [ -n "$pkg" ] || fail "no {{ format }} $1 package in dist/packages"
         base=$(basename "$pkg")
+        local identity legacy conflicts replaces provides info
+        legacy=${1/gaze-zh/gaze}
+        case "{{ format }}" in
+        deb)
+            identity=$(dpkg-deb -f "$pkg" Package)
+            conflicts=$(dpkg-deb -f "$pkg" Conflicts | tr ',' '\n')
+            replaces=$(dpkg-deb -f "$pkg" Replaces | tr ',' '\n')
+            provides=$(dpkg-deb -f "$pkg" Provides | tr ',' '\n')
+            ;;
+        rpm)
+            identity=$(rpm -qp --queryformat '%{NAME}' "$pkg" 2>/dev/null)
+            conflicts=$(rpm -qp --conflicts "$pkg" 2>/dev/null)
+            replaces=$(rpm -qp --obsoletes "$pkg" 2>/dev/null)
+            provides=$(rpm -qp --provides "$pkg" 2>/dev/null)
+            ;;
+        archlinux)
+            info=$(tar -xOf "$pkg" .PKGINFO)
+            identity=$(sed -n 's/^pkgname = //p' <<< "$info")
+            conflicts=$(sed -n 's/^conflict = //p' <<< "$info")
+            replaces=$(sed -n 's/^replaces = //p' <<< "$info")
+            provides=$(sed -n 's/^provides = //p' <<< "$info")
+            ;;
+        esac
+        [ "$identity" = "$1" ] || fail "$base has package identity $identity, expected $1"
+        grep -Eq "^[[:space:]]*$legacy([[:space:](<>=]|$)" <<< "$conflicts" \
+            || fail "$base does not conflict with the former $legacy package"
+        grep -Eq "^[[:space:]]*$legacy([[:space:](<>=]|$)" <<< "$replaces" \
+            || fail "$base does not replace the former $legacy package"
+        ! grep -Eq "^[[:space:]]*$legacy(-bin)?([[:space:](<>=]|$)" <<< "$provides" \
+            || fail "$base provides the official package name $legacy"
         rows=$(manifest "$pkg")
         paths=$(cut -f1 <<< "$rows")
         depends=$(depends_of "$pkg")
@@ -623,7 +653,7 @@ _verify-package format:
     want_size /usr/lib/gaze/libonnxruntime.so 1000000
     ok "$base ships its daemon, CPU runtime, PAM modules, polkit action, unit and config"
 
-    load gaze-gui
+    load gaze-zh-gui
     want_files /usr/bin/gaze-gui /usr/share/applications/com.gundulabs.Gaze.desktop \
         /usr/share/icons/hicolor/scalable/apps/com.gundulabs.Gaze.svg \
         /usr/share/metainfo/com.gundulabs.Gaze.metainfo.xml
@@ -635,7 +665,8 @@ _verify-package format:
     fi
     ok "$base ships its binary, desktop entry, icon and metainfo"
 
-    load gaze-gnome-extension
+    load gaze-zh-gnome-extension
+    if [ "{{ format }}" = rpm ]; then want_scripts pretrans posttrans; fi
     want_files /usr/share/gnome-shell/extensions/gaze@gundulabs.com/metadata.json \
         /usr/share/gnome-shell/extensions/gaze@gundulabs.com/extension.js \
         /usr/share/gnome-shell/extensions/gaze@gundulabs.com/prefs.js \
@@ -651,7 +682,7 @@ _verify-package format:
     fi
     ok "$base ships the extension, gschema, gdm defaults and gdm-face stack"
 
-    load gaze-cinnamon-extension
+    load gaze-zh-cinnamon-extension
     want_files /usr/share/cinnamon/extensions/gaze@gundulabs.com/metadata.json \
         /usr/share/cinnamon/extensions/gaze@gundulabs.com/extension.js \
         /usr/share/cinnamon/extensions/gaze@gundulabs.com/settings-schema.json \
@@ -659,7 +690,7 @@ _verify-package format:
     want_depends cinnamon
     ok "$base ships the Cinnamon extension files"
 
-    load gaze-hyprlock
+    load gaze-zh-hyprlock
     want_files /etc/pam.d/hyprlock-gaze /etc/pam.d/hyprlock-gaze-simultaneous
     want_config /etc/pam.d/hyprlock-gaze /etc/pam.d/hyprlock-gaze-simultaneous
     want_scripts "$post" "$postun"
@@ -668,7 +699,8 @@ _verify-package format:
     fi
     ok "$base ships both hyprlock PAM stacks"
 
-    load gaze-kde
+    load gaze-zh-kde
+    if [ "{{ format }}" = rpm ]; then want_scripts pretrans posttrans; fi
     want_files /usr/bin/gaze-kde-pam
     legacy_entry=/usr/share/plasma/systemsettings/externalmodules/gaze-face-unlock.desktop
     if grep -Eq '^/usr/lib(64)?/([^/]+/)?qt6/plugins/plasma/kcms/systemsettings/kcm_gaze\.so$' <<< "$paths"; then
@@ -698,7 +730,7 @@ _verify-package format:
     fi
     ok "$base ships the PAM helper and System Settings entry, and claims no plasma-owned file"
 
-    load gaze-omarchy
+    load gaze-zh-omarchy
     want_files /usr/bin/gaze-omarchy /etc/pam.d/gaze-omarchy-face \
         /usr/share/gaze/omarchy/Service.qml /usr/share/gaze/omarchy/LockView.qml \
         /usr/share/gaze/omarchy/FingerprintModel.js \
@@ -784,10 +816,14 @@ srpm: _dist-packages _srpm-sources
     export ORT_VERSION="{{ ort_version }}"
     export CHANGELOG_DATE="$(date -u '+%a %b %d %Y')"
     export SCRIPTLET_MAIN_POST="$(cat packaging/scriptlets/postinst-rpm.sh)"
+    export SCRIPTLET_EXTENSION_PRETRANS="$(cat packaging/scriptlets/pretrans-zh-gnome.sh)"
+    export SCRIPTLET_EXTENSION_POSTTRANS="$(cat packaging/scriptlets/posttrans-zh-gnome.sh)"
     export SCRIPTLET_EXTENSION_POST="$(cat packaging/scriptlets/postinst-gnome-extension.sh)"
     export SCRIPTLET_EXTENSION_POSTUN="$(cat packaging/scriptlets/postrm-gnome-extension.sh)"
     export SCRIPTLET_OMARCHY_PREUN="$(cat packaging/scriptlets/prerm-omarchy.sh)"
     export SCRIPTLET_OMARCHY_POST="$(cat packaging/scriptlets/postinst-omarchy.sh)"
+    export SCRIPTLET_KDE_PRETRANS="$(cat packaging/scriptlets/pretrans-zh-kde.sh)"
+    export SCRIPTLET_KDE_POSTTRANS="$(cat packaging/scriptlets/posttrans-zh-kde.sh)"
     export SCRIPTLET_KDE_POST="$(cat packaging/scriptlets/postinst-kde.sh)"
     export SCRIPTLET_KDE_PREUN="$(cat packaging/scriptlets/prerm-kde.sh)"
     export SCRIPTLET_KDE_POSTUN="$(cat packaging/scriptlets/postrm-kde.sh)"
@@ -796,7 +832,7 @@ srpm: _dist-packages _srpm-sources
 
     mkdir -p "{{ srpm_topdir }}/SPECS"
     spec="{{ srpm_topdir }}/SPECS/gaze.spec"
-    envsubst '$VERSION $PACKAGE_RELEASE $ORT_VERSION $CHANGELOG_DATE $SCRIPTLET_MAIN_POST $SCRIPTLET_EXTENSION_POST $SCRIPTLET_EXTENSION_POSTUN $SCRIPTLET_OMARCHY_PREUN $SCRIPTLET_OMARCHY_POST $SCRIPTLET_HYPRLOCK_POST $SCRIPTLET_HYPRLOCK_POSTUN $SCRIPTLET_KDE_POST $SCRIPTLET_KDE_PREUN $SCRIPTLET_KDE_POSTUN' \
+    envsubst '$VERSION $PACKAGE_RELEASE $ORT_VERSION $CHANGELOG_DATE $SCRIPTLET_EXTENSION_PRETRANS $SCRIPTLET_EXTENSION_POSTTRANS $SCRIPTLET_KDE_PRETRANS $SCRIPTLET_KDE_POSTTRANS $SCRIPTLET_MAIN_POST $SCRIPTLET_EXTENSION_POST $SCRIPTLET_EXTENSION_POSTUN $SCRIPTLET_OMARCHY_PREUN $SCRIPTLET_OMARCHY_POST $SCRIPTLET_HYPRLOCK_POST $SCRIPTLET_HYPRLOCK_POSTUN $SCRIPTLET_KDE_POST $SCRIPTLET_KDE_PREUN $SCRIPTLET_KDE_POSTUN' \
         < packaging/rpm/gaze.spec.in > "$spec"
 
     {{ quote(rpmbuild) }} -bs "$spec" --define "_topdir $PWD/{{ srpm_topdir }}"

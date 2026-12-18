@@ -166,14 +166,14 @@ fn remove_arch_pam_configuration_cmd() -> String {
 
 fn remove_rpm_ostree_packages_cmd() -> String {
     // Missing layers are harmless, but transaction failures must stop removal.
-    "sudo rpm-ostree uninstall --idempotent gaze-omarchy gaze-zh gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde"
+    "sudo rpm-ostree uninstall --idempotent gaze-zh-omarchy gaze-zh-gui gaze-zh-gnome-extension gaze-zh-cinnamon-extension gaze-zh-hyprlock gaze-zh-kde gaze-omarchy gaze-zh gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde"
         .into()
 }
 
 fn remove_pacman_packages_cmd() -> String {
     // AUR builds split off `-debug` packages; remove those first since they can
     // depend on the base package.
-    "for base in gaze-omarchy-bin gaze-omarchy gaze-zh gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde \
+    "for base in gaze-zh-omarchy gaze-zh-gui gaze-zh-gnome-extension gaze-zh-cinnamon-extension gaze-zh-hyprlock gaze-zh-kde gaze-omarchy-bin gaze-omarchy gaze-zh gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde \
       gaze-bin gaze-gui-bin gaze-gnome-extension-bin gaze-cinnamon-extension-bin gaze-hyprlock-bin gaze-kde-bin; do \
       for pkg in \"$base-debug\" \"$base\"; do \
       if pacman -Q \"$pkg\" >/dev/null 2>&1; then \
@@ -186,7 +186,7 @@ fn remove_pacman_packages_cmd() -> String {
 
 fn remove_installed_packages_cmd(query: &str, remove: &str) -> String {
     format!(
-        "packages=''; for pkg in gaze-omarchy gaze-zh gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde; do if {query}; then packages=\"$packages $pkg\"; fi; done; if [ -n \"$packages\" ]; then {remove} $packages; fi"
+        "packages=''; for pkg in gaze-zh-omarchy gaze-zh-gui gaze-zh-gnome-extension gaze-zh-cinnamon-extension gaze-zh-hyprlock gaze-zh-kde gaze-omarchy gaze-zh gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde; do if {query}; then packages=\"$packages $pkg\"; fi; done; if [ -n \"$packages\" ]; then {remove} $packages; fi"
     )
 }
 
@@ -728,7 +728,7 @@ mod tests {
     fn pacman_removal_covers_debug_split_packages() {
         let command = remove_pacman_packages_cmd();
         assert!(command.contains("gaze-bin"));
-        assert!(command.starts_with("for base in gaze-omarchy-bin gaze-omarchy gaze-zh gaze "));
+        assert!(command.starts_with("for base in gaze-zh-omarchy "));
         assert!(command.contains("\"$base-debug\" \"$base\""));
 
         let output = std::process::Command::new("sh")
@@ -748,6 +748,13 @@ mod tests {
     fn zypper_removal_covers_all_native_packages() {
         let command = remove_zypper_packages_cmd();
         for package in [
+            "gaze-zh",
+            "gaze-zh-gui",
+            "gaze-zh-kde",
+            "gaze-zh-gnome-extension",
+            "gaze-zh-cinnamon-extension",
+            "gaze-zh-hyprlock",
+            "gaze-zh-omarchy",
             "gaze",
             "gaze-gui",
             "gaze-gnome-extension",

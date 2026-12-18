@@ -119,13 +119,13 @@ select_components() {
         exec 3>&-
     fi
     components="gaze-zh"
-    [ "$profile" = cli ] || components="$components gaze-gui"
+    [ "$profile" = cli ] || components="$components gaze-zh-gui"
     case "$profile" in
-        kde) components="$components gaze-kde" ;;
-        gnome) components="$components gaze-gnome-extension" ;;
-        cinnamon) components="$components gaze-cinnamon-extension" ;;
-        hyprlock) components="$components gaze-hyprlock" ;;
-        omarchy) components="$components gaze-omarchy" ;;
+        kde) components="$components gaze-zh-kde" ;;
+        gnome) components="$components gaze-zh-gnome-extension" ;;
+        cinnamon) components="$components gaze-zh-cinnamon-extension" ;;
+        hyprlock) components="$components gaze-zh-hyprlock" ;;
+        omarchy) components="$components gaze-zh-omarchy" ;;
     esac
     say "已选择组件：$components"
 }
@@ -254,7 +254,10 @@ main() {
     set --
     for component in $components; do
         count=0
-        for file in "$package_dir/$component"[-_][0-9]*."$extension"; do
+        # Older releases still use the original component filenames.
+        legacy=$(printf '%s\n' "$component" | sed 's/^gaze-zh-/gaze-/')
+        for file in "$package_dir/$component"[-_][0-9]*."$extension" "$package_dir/$legacy"[-_][0-9]*."$extension"; do
+            [ "$legacy" != "$component" ] || [ "$count" -eq 0 ] || break
             [ -f "$file" ] || continue
             case "${file##*/}" in
                 *"$package_suffix") ;;

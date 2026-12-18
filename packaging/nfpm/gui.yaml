@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-name: "gaze-gui"
+name: "gaze-zh-gui"
 arch: "${ARCH}"
 platform: "linux"
 version: "${VERSION}"
@@ -13,6 +13,14 @@ description: "Gaze 的 GTK4/Adwaita 图形界面"
 vendor: "Gundu Labs"
 homepage: "https://gaze.gundulabs.com"
 license: "GPL-3.0-or-later"
+
+# Use an independent package identity and replace the former component.
+replaces:
+  - gaze-gui
+  - gaze-gui-bin
+conflicts:
+  - gaze-gui
+  - gaze-gui-bin
 
 contents:
 ${OPENCV_CONTENTS}

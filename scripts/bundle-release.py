@@ -15,12 +15,12 @@ import tarfile
 
 COMPONENTS = {
     "gaze-zh": "必装：守护进程、命令行及 PAM 认证模块",
-    "gaze-gui": "可选：图形管理界面",
-    "gaze-kde": "KDE Plasma 锁屏及系统设置集成",
-    "gaze-gnome-extension": "GNOME Shell 集成",
-    "gaze-cinnamon-extension": "Cinnamon 集成",
-    "gaze-hyprlock": "Hyprlock 集成",
-    "gaze-omarchy": "Omarchy 集成（仅用于已有 Omarchy 环境）",
+    "gaze-zh-gui": "可选：图形管理界面",
+    "gaze-zh-kde": "KDE Plasma 锁屏及系统设置集成",
+    "gaze-zh-gnome-extension": "GNOME Shell 集成",
+    "gaze-zh-cinnamon-extension": "Cinnamon 集成",
+    "gaze-zh-hyprlock": "Hyprlock 集成",
+    "gaze-zh-omarchy": "Omarchy 集成（仅用于已有 Omarchy 环境）",
 }
 TARGETS = {
     target["id"]: target
@@ -56,14 +56,14 @@ def readme(tag, title, install, names):
         "安装或升级主程序与图形界面：",
         "",
         "```sh",
-        f"{install} ./{names['gaze-zh']} ./{names['gaze-gui']}",
+        f"{install} ./{names['gaze-zh']} ./{names['gaze-zh-gui']}",
         "```",
         "",
         "桌面集成按当前桌面选择一个安装，不要一次安装所有桌面组件：",
         "",
     ]
     for component, description in COMPONENTS.items():
-        if component in ("gaze-zh", "gaze-gui"):
+        if component in ("gaze-zh", "gaze-zh-gui"):
             continue
         lines.extend([f"- {description}：`{install} ./{names[component]}`"])
     lines.extend([
@@ -72,9 +72,11 @@ def readme(tag, title, install, names):
         "Fedora 与 openSUSE 的依赖和 PAM 配置不同，请勿混用。",
         "安装管理器提示缺少依赖时，请检查系统版本，不要强行忽略依赖。",
         "",
-        "首次安装后运行 `gaze add-face default` 录入，再用 `gaze auth` 验证。",
+        "首次安装后运行 `gaze setup`，检查摄像头、录入人脸、测试识别及桌面集成。",
         "这些是分组件安装包；Fedora 44 专用的 KRDP 6.7.5 私有修复库需单独构建，未包含在本压缩包中。",
         "",
+        "旧组件将由 gaze-zh- 前缀的新包替换。升级时同时选择核心包及已安装的组件。",
+        "Omarchy 用户请先运行 gaze-omarchy disable，升级后再运行 gaze-omarchy enable。",
         "中文文档：https://zxabinbina.cc.cd/projects/gaze",
         f"发行说明：https://github.com/zxaBinbina/gaze-zh/releases/tag/{tag}",
         "",

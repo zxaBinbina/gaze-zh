@@ -12,8 +12,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPONENTS = ["gaze-zh", "gaze-gui", "gaze-kde", "gaze-gnome-extension",
-              "gaze-cinnamon-extension", "gaze-hyprlock", "gaze-omarchy"]
+COMPONENTS = ["gaze-zh", "gaze-zh-gui", "gaze-zh-kde", "gaze-zh-gnome-extension",
+              "gaze-zh-cinnamon-extension", "gaze-zh-hyprlock", "gaze-zh-omarchy"]
 
 
 class ReleaseBundles(unittest.TestCase):

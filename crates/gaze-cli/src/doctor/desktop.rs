@@ -114,7 +114,7 @@ pub(super) fn check_desktop_integration(report: &mut Report) {
                     "GNOME 扩展",
                     "当前用户尚未安装",
                     format!(
-                        "安装 Gaze GNOME 扩展包（`gaze-gnome-extension`），重启后运行 `gnome-extensions enable {GNOME_EXTENSION_ID}`。参见 {GNOME_DOCS_URL}"
+                        "安装 Gaze GNOME 扩展包（`gaze-zh-gnome-extension`），重启后运行 `gnome-extensions enable {GNOME_EXTENSION_ID}`。参见 {GNOME_DOCS_URL}"
                     ),
                 ),
                 Ok((false, message)) => report.warning(
@@ -184,7 +184,7 @@ pub(super) fn check_desktop_integration(report: &mut Report) {
             Err(_) => report.warning(
                 "Omarchy 锁屏",
                 "尚未安装 Gaze Omarchy 集成",
-                "安装 `gaze-omarchy`（Arch 对应 `gaze-omarchy-bin`），再以普通用户运行 `gaze-omarchy enable`。",
+                "安装 `gaze-zh-omarchy`，再以普通用户运行 `gaze-omarchy enable`。",
             ),
         }
     }
@@ -425,17 +425,17 @@ pub(super) fn check_kde_lock_screen(
         KdeLockStatus::Grosshack => report.warning(
             NAME,
             format!("{slot} 在同时模式下运行 pam_gaze.so，会等待 KScreenLocker 无法响应的密码提示"),
-            format!("请改用顺序模式：将 {file} 中对应行改为 `-auth [success=done default=ignore] pam_gaze.so`，或重新安装 gaze-kde。"),
+            format!("请改用顺序模式：将 {file} 中对应行改为 `-auth [success=done default=ignore] pam_gaze.so`，或重新安装 gaze-zh-kde。"),
         ),
         KdeLockStatus::NotWired => report.warning(
             NAME,
             format!("{file} 未运行 Gaze，人脸认证仅在提交密码框后启动"),
-            "安装 gaze-kde 包，或运行 `sudo gaze-kde-pam enable`。",
+            "安装 gaze-zh-kde 包，或运行 `sudo gaze-kde-pam enable`。",
         ),
         KdeLockStatus::NoService => report.warning(
             NAME,
             format!("{file} 不存在，KScreenLocker 没有可启动的生物认证入口"),
-            "安装 gaze-kde 包，或运行 `sudo gaze-kde-pam enable` 创建此文件。",
+            "安装 gaze-zh-kde 包，或运行 `sudo gaze-kde-pam enable` 创建此文件。",
         ),
     }
 }

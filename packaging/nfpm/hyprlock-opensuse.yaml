@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Use Tumbleweed's common-* PAM includes instead of system-auth.
-name: "gaze-hyprlock"
+name: "gaze-zh-hyprlock"
 arch: "${ARCH}"
 platform: "linux"
 version: "${VERSION}"
@@ -14,6 +14,14 @@ description: "Gaze 的 Hyprlock PAM 集成"
 vendor: "Gundu Labs"
 homepage: "https://gaze.gundulabs.com"
 license: "GPL-3.0-or-later"
+
+# Use an independent package identity and replace the former component.
+replaces:
+  - gaze-hyprlock
+  - gaze-hyprlock-bin
+conflicts:
+  - gaze-hyprlock
+  - gaze-hyprlock-bin
 
 contents:
   - src: "packaging/pam/hyprlock-gaze.suse"

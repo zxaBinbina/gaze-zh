@@ -5,6 +5,12 @@
 
 This guide explains how to remove Gaze and its components from your system.
 
+## 中文版包名
+
+自 `v0.6.2-zh.2` 起，中文版使用 `gaze-zh`、`gaze-zh-gui`、`gaze-zh-kde`、`gaze-zh-gnome-extension`、`gaze-zh-cinnamon-extension`、`gaze-zh-hyprlock` 和 `gaze-zh-omarchy`。`gaze uninstall` 同时识别新包名和历史包名，可先运行 `gaze uninstall --dry-run` 查看计划；`--keep-data` 保留已录入的人脸。
+
+Omarchy 用户先在已解锁桌面运行 `gaze-omarchy disable`。KDE 仍使用 `gaze-kde-pam disable` 和 `gaze-kde-pam disable-login` 管理认证集成。
+
 ## Quickest path: `gaze uninstall`
 
 ```bash
@@ -60,7 +66,7 @@ which Cinnamon keeps outside dconf.
 
 ### Revert KDE face unlock
 
-Removing `gaze-kde` strips Gaze from `/etc/pam.d/kde-fingerprint` and, if you enabled it, from the login greeter stacks. To undo it without removing the package:
+Removing `gaze-zh-kde` strips Gaze from `/etc/pam.d/kde-fingerprint` and, if you enabled it, from the login greeter stacks. To undo it without removing the package:
 
 ```bash
 sudo gaze-kde-pam disable
@@ -72,7 +78,7 @@ A `pam_gaze` line you added to those files by hand, outside Gaze's marked block,
 ### Restore Omarchy's stock lock
 
 Run `gaze-omarchy disable` from each user's unlocked desktop before removing
-`gaze-omarchy` or `gaze-omarchy-bin`. This restores the stock lock and removes
+`gaze-zh-omarchy` or the legacy `gaze-omarchy-bin`. This restores the stock lock and removes
 only Gaze's package-owned plugin link. `gaze uninstall` performs this step for
 the current user and stops before removal if it fails. See the
 [Omarchy guide](/guide/omarchy#disable-and-uninstall).
@@ -140,16 +146,16 @@ sudo systemctl disable gazed
 ::: code-group
 
 ```bash [Debian/Ubuntu]
-sudo apt remove --purge gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde gaze-omarchy
+sudo apt remove --purge gaze-zh gaze-zh-gui gaze-zh-gnome-extension gaze-zh-cinnamon-extension gaze-zh-hyprlock gaze-zh-kde gaze-zh-omarchy
 sudo apt autoremove
 ```
 
 ```bash [Fedora and compatible]
-sudo dnf remove gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde gaze-omarchy
+sudo dnf remove gaze-zh gaze-zh-gui gaze-zh-gnome-extension gaze-zh-cinnamon-extension gaze-zh-hyprlock gaze-zh-kde gaze-zh-omarchy
 ```
 
 ```bash [openSUSE Tumbleweed]
-sudo zypper remove gaze gaze-gui gaze-gnome-extension gaze-cinnamon-extension gaze-hyprlock gaze-kde gaze-omarchy
+sudo zypper remove gaze-zh gaze-zh-gui gaze-zh-gnome-extension gaze-zh-cinnamon-extension gaze-zh-hyprlock gaze-zh-kde gaze-zh-omarchy
 ```
 
 ```bash [Arch Linux / Manjaro]

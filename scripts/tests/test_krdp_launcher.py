@@ -34,7 +34,7 @@ printf '%s\\n' "${LD_LIBRARY_PATH-unset}" "${KRDP_DISABLE_H264-unset}" "${KPIPEW
     def test_future_version_uses_system_library(self):
         result = self.launch('6.8.0-1.fc44.x86_64')
         self.assertEqual(result.stdout.splitlines()[0], 'unset')
-        self.assertIn('using the system library', result.stderr)
+        self.assertIn('将使用系统库', result.stderr)
 
     def test_other_release_uses_system_library(self):
         self.assertEqual(self.launch('6.7.5-2.fc44.x86_64').stdout.splitlines()[0], 'unset')

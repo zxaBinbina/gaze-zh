@@ -28,7 +28,7 @@ Gaze 在本机完成 RGB／红外人脸识别与活体检测，通过 PAM 接入
 
 当前源码版本为 **0.6.1**，采用中文分支独立版本号；上游版本仅作为同步信息记录。源码已同步至上游 `f4268ad`（2026-12-10，含 `v0.6.2` 发行版本及后续修复），本次合并 28 个提交。主要改进包括按 V4L2 节点匹配摄像头、KDE 彩色与红外摄像头列表分离、配置列表变更的完整预览、显示仅能从文件修改的配置项、发行版识别修复，以及 Omarchy 4.6.0 支持。恢复后的红外预热改为默认关闭，可在配置文件中启用。PAM 提示、GUI、CLI、KDE 设置页、桌面集成、安装器和软件包提示继续使用简体中文；窗口尺寸、控件排列和终端界面结构沿用上游；中文表格按终端显示宽度对齐。命令名称、选项、配置键值和 JSON 字段保持兼容。
 
-本版变更详见 [v0.6.2 中文发行版说明](docs/releases/v0.6.2-zh.md)。
+本版变更详见 [v0.6.2 包名修订版说明](docs/releases/v0.6.2-zh.2.md)。
 
 ## 下载与安装
 
@@ -49,11 +49,11 @@ Gaze 在本机完成 RGB／红外人脸识别与活体检测，通过 PAM 接入
 
 ARM64（AArch64）与 x86_64（amd64）分别打包，不混放在同一下载包中。Ubuntu 24.04、Fedora 44/45 提供两种架构；openSUSE 和 Arch 当前提供 x86_64。
 
-下载匹配系统和架构的压缩包，校验并解压，按照包内 `README.md` 安装 `gaze-zh`、可选的 `gaze-gui`，以及当前桌面对应的一个集成包。不要把所有桌面组件一起安装。Fedora 与 openSUSE 的 RPM 依赖和 PAM 配置不同，不能混用；Ubuntu 24.04 构建的 DEB 也不代表适用于所有 Debian/Ubuntu 版本。
+下载匹配系统和架构的压缩包，校验并解压，按照包内 `README.md` 安装 `gaze-zh`、可选的 `gaze-zh-gui`，以及当前桌面对应的一个集成包。不要把所有桌面组件一起安装。Fedora 与 openSUSE 的 RPM 依赖和 PAM 配置不同，不能混用；Ubuntu 24.04 构建的 DEB 也不代表适用于所有 Debian/Ubuntu 版本。
 
 `gaze-zh` 核心包与 GUI、桌面集成的文件不重复。标准发行包保留中文提示与 KRDP 登录兼容逻辑，但不包含 Fedora 44 专用的 KRDP 6.7.5 私有修复库；该历史合并包的构建方式单列于 [KRDP 文档](docs/krdp-fix.md)。
 
-中文版采用独立版本号，可从 `0.5.5-1` 升级至 `0.6.2-1`；升级无需清空人脸数据。[本版更新说明](docs/releases/v0.6.2-zh.md)
+中文版采用独立版本号，可从 `0.5.5-1` 升级至 `0.6.2-2`；升级无需清空人脸数据。[本版更新说明](docs/releases/v0.6.2-zh.2.md)
 
 上游安装器和上游软件源提供原版 Gaze。安装中文版请使用上述下载入口或以下命令。
 
@@ -62,6 +62,8 @@ curl -fsSL https://zxabinbina.cc.cd/projects/gaze/install.sh | sh
 ```
 
 中文版安装器按系统和 CPU 架构匹配下载包，然后显示组件菜单。桌面检测只用于展示当前环境，并在对应选项旁标注「推荐」，由用户选择安装方案；无法识别桌面时仍显示菜单。最后一项是「不安装 GUI，仅安装命令行」，仅安装 `gaze-zh` 核心包。无人值守时可用 `sh -s -- --profile=cli` 等参数明确指定组件，`--yes` 不会代选；没有匹配包时会停止并提供安装指南。
+
+从 `v0.6.2-zh.2` 起，所有组件统一使用 `gaze-zh-` 前缀：`gaze-zh-gui`、`gaze-zh-kde`、`gaze-zh-gnome-extension`、`gaze-zh-cinnamon-extension`、`gaze-zh-hyprlock` 和 `gaze-zh-omarchy`。软件包声明替换旧组件，使用安装包升级时请同时选择核心包及已安装的组件。RPM 迁移会保留 KDE 的锁屏禁用、登录启用选择及 GNOME 的 GDM 覆盖设置。Omarchy 用户请先在已解锁桌面运行 `gaze-omarchy disable`，升级后再运行 `gaze-omarchy enable`。
 
 ## 快速开始
 
@@ -81,7 +83,7 @@ gaze test --verbose         # 测试识别并显示各光谱的匹配指标
 gaze-gui
 ```
 
-KDE Plasma 6 安装 `gaze-kde` 后，也可在系统设置中搜索 Gaze，或运行 `kcmshell6 kcm_gaze`。Ubuntu 24.04 等较旧 KDE 环境使用打开 GTK 应用的设置入口。
+KDE Plasma 6 安装 `gaze-zh-kde` 后，也可在系统设置中搜索 Gaze，或运行 `kcmshell6 kcm_gaze`。Ubuntu 24.04 等较旧 KDE 环境使用打开 GTK 应用的设置入口。
 
 ## 功能与桌面集成
 

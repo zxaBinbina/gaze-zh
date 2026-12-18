@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-name: "gaze-gnome-extension"
+name: "gaze-zh-gnome-extension"
 arch: "${ARCH}"
 platform: "linux"
 version: "${VERSION}"
@@ -13,6 +13,14 @@ description: "Gaze 的 GNOME Shell 扩展"
 vendor: "Gundu Labs"
 homepage: "https://gaze.gundulabs.com"
 license: "GPL-3.0-or-later"
+
+# Use an independent package identity and replace the former component.
+replaces:
+  - gaze-gnome-extension
+  - gaze-gnome-extension-bin
+conflicts:
+  - gaze-gnome-extension
+  - gaze-gnome-extension-bin
 
 contents:
 ${LOCALE_CONTENTS}
@@ -66,6 +74,9 @@ deb:
     key_file: "${NFPM_SIGNING_KEY_FILE}"
 
 rpm:
+  scripts:
+    pretrans: "packaging/scriptlets/pretrans-zh-gnome.sh"
+    posttrans: "packaging/scriptlets/posttrans-zh-gnome.sh"
   signature:
     key_file: "${NFPM_SIGNING_KEY_FILE}"
 

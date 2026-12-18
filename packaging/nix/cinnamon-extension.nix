@@ -12,7 +12,7 @@ let
   uuid = "gaze@gundulabs.com";
 in
 stdenvNoCC.mkDerivation {
-  pname = "gaze-cinnamon-extension";
+  pname = "gaze-zh-cinnamon-extension";
   version = (builtins.fromTOML (builtins.readFile ../../Cargo.toml)).workspace.package.version;
 
   src = lib.fileset.toSource {

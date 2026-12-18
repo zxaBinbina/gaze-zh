@@ -17,8 +17,10 @@ license: "GPL-3.0-or-later"
 
 replaces:
   - gaze
+  - gaze-bin
 conflicts:
   - gaze
+  - gaze-bin
 
 contents:
   - src: "target/release/onnxruntime-LICENSE"

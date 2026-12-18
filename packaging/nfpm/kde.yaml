@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-name: "gaze-kde"
+name: "gaze-zh-kde"
 arch: "${ARCH}"
 platform: "linux"
 version: "${VERSION}"
@@ -15,6 +15,14 @@ homepage: "https://gaze.gundulabs.com"
 license: "GPL-3.0-or-later"
 
 # Ships no /etc/pam.d/kde-fingerprint: plasma-workspace owns it, so RPM would reject the conflict.
+# Use an independent package identity and replace the former component.
+replaces:
+  - gaze-kde
+  - gaze-kde-bin
+conflicts:
+  - gaze-kde
+  - gaze-kde-bin
+
 contents:
   - src: "integrations/kde/gaze-kde-pam"
     dst: "/usr/bin/gaze-kde-pam"
@@ -27,6 +35,9 @@ deb:
     key_file: "${NFPM_SIGNING_KEY_FILE}"
 
 rpm:
+  scripts:
+    pretrans: "packaging/scriptlets/pretrans-zh-kde.sh"
+    posttrans: "packaging/scriptlets/posttrans-zh-kde.sh"
   signature:
     key_file: "${NFPM_SIGNING_KEY_FILE}"
 

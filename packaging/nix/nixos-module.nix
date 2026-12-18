@@ -99,7 +99,7 @@ in
 
       package = lib.mkOption {
         type = lib.types.package;
-        description = "gaze-gui 软件包。";
+        description = "gaze-zh-gui 软件包。";
         defaultText = lib.literalExpression ''gaze.packages.''${system}.gaze-gui'';
       };
     };
@@ -111,7 +111,7 @@ in
 
       extensionPackage = lib.mkOption {
         type = lib.types.package;
-        description = "gaze-gnome-extension 软件包。";
+        description = "gaze-zh-gnome-extension 软件包。";
         defaultText = lib.literalExpression ''gaze.packages.''${system}.gaze-gnome-extension'';
       };
 
@@ -139,7 +139,7 @@ in
         `kde-smartcard`；若 {option}`services.fprintd.enable` 已占用前者，
         Gaze 就使用后者，使人脸和指纹并行认证。从 Plasma 6.8 起，Gaze
         与指纹识别器共用 `kde-fingerprint`，且先执行人脸认证。此功能对应
-        `gaze-kde` 软件包
+        `gaze-zh-kde` 软件包
       '';
 
       loginScreen = lib.mkEnableOption ''

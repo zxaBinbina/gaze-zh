@@ -14,7 +14,7 @@ let
   uuid = "gaze@gundulabs.com";
 in
 stdenvNoCC.mkDerivation {
-  pname = "gaze-gnome-extension";
+  pname = "gaze-zh-gnome-extension";
   version = (builtins.fromTOML (builtins.readFile ../../Cargo.toml)).workspace.package.version;
 
   src = lib.fileset.toSource {

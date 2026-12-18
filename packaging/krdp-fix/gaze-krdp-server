@@ -9,6 +9,6 @@ package=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' krdp 2>/dev/null || true)
 if [ "$package" = '6.7.5-1.fc44.x86_64' ]; then
     export LD_LIBRARY_PATH=/usr/lib64/gaze-krdp-fix/6.7.5
 else
-    printf 'Gaze KRDP repair does not match installed KRDP (%s); using the system library.\n' "$package" >&2
+    printf 'Gaze KRDP 修复库与已安装的 KRDP（%s）不匹配；将使用系统库。\n' "$package" >&2
 fi
 exec /usr/bin/krdpserver "$@"

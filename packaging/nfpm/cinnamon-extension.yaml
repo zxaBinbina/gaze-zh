@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-name: "gaze-cinnamon-extension"
+name: "gaze-zh-cinnamon-extension"
 arch: "${ARCH}"
 platform: "linux"
 version: "${VERSION}"
@@ -13,6 +13,14 @@ description: "Gaze 的 Cinnamon 扩展"
 vendor: "Gundu Labs"
 homepage: "https://gaze.gundulabs.com"
 license: "GPL-3.0-or-later"
+
+# Use an independent package identity and replace the former component.
+replaces:
+  - gaze-cinnamon-extension
+  - gaze-cinnamon-extension-bin
+conflicts:
+  - gaze-cinnamon-extension
+  - gaze-cinnamon-extension-bin
 
 contents:
 ${LOCALE_CONTENTS}
