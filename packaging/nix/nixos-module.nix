@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# NixOS module for Gaze: daemon, D-Bus/polkit, PAM, GUI, and GNOME wiring.
 {
   config,
   lib,
@@ -142,6 +141,13 @@ in
         `gaze-zh-kde` 软件包
       '';
 
+      faceMethod = lib.mkEnableOption ''
+        通过 `kde-face` PAM 服务，将 Gaze 接入 Plasma 6.8 及更新版本的人脸解锁入口。
+        需要 {option}`services.gaze.kde.lockScreen`。各用户还需在
+        {file}`~/.config/kscreenlockerrc` 中启用该方式，详见
+        <https://gaze.gundulabs.com/guide/kde#the-face-unlock-method>
+      '';
+
       loginScreen = lib.mkEnableOption ''
         Plasma 登录管理器 / SDDM 登录栈的人脸认证。未预先启动生物识别服务的登录界面会在提交表单时开始认证，与指纹行为一致。除非启用 `kde.unlockKwallet` 并录入钱包凭据，否则 KWallet 仍会要求密码。此项也会写入 `plasmalogin-fingerprint`，含 plasma-login-manager!185 的登录管理器可在输入前启动它。启用前请阅读 <https://gaze.gundulabs.com/guide/kde>
       '';
@@ -156,6 +162,23 @@ in
       unlockKwallet = lib.mkEnableOption ''
         KDE 人脸登录后通过 PAM 传递 KWallet 凭据。需要 {option}`services.gaze.kde.loginScreen` 和顺序 PAM 认证。还须在 Gaze 运行配置中启用 `storage.unlock_kwallet`、TPM 模板加密和活体检测，再运行 `gaze keyring --kwallet` 录入。此选项仅配置 PAM，不会录入凭据或修改安全设置。锁屏服务不会接收钱包凭据
       '';
+
+      systemSettings = lib.mkOption {
+        type = lib.types.bool;
+        default = cfg.kde.lockScreen;
+        defaultText = lib.literalExpression "config.services.gaze.kde.lockScreen";
+        description = ''
+          是否将 Gaze 页面添加到 Plasma 6 系统设置，以管理人脸和更改设置。
+          保存设置需要
+          {option}`services.gaze.mutableConfig`.
+        '';
+      };
+
+      settingsPackage = lib.mkOption {
+        type = lib.types.package;
+        description = "gaze-kcm 软件包。";
+        defaultText = lib.literalExpression ''gaze.packages.''${system}.gaze-kcm'';
+      };
     };
   };
 
@@ -306,7 +329,17 @@ in
         assertions = [
           {
             assertion = cfg.kde.loginScreenHandsFree -> cfg.kde.loginScreen;
-            message = "services.gaze.kde.loginScreenHandsFree requires services.gaze.kde.loginScreen.";
+            message = "services.gaze.kde.loginScreenHandsFree 需要启用 services.gaze.kde.loginScreen。";
+          }
+          {
+            assertion = cfg.kde.faceMethod -> cfg.kde.lockScreen;
+            message = "services.gaze.kde.faceMethod 需要启用 services.gaze.kde.lockScreen。";
+          }
+          {
+            assertion =
+              cfg.kde.faceMethod
+              -> lib.versionAtLeast (pkgs.kdePackages.kscreenlocker.version or "0") "6.7.90";
+            message = "services.gaze.kde.faceMethod 需要 Plasma 6.8 或更新版本。";
           }
         ]
         ++ lib.optionals cfg.kde.unlockKwallet (
@@ -361,7 +394,7 @@ in
             TimeoutStartSec = "30min";
             Restart = "on-failure";
             RestartSec = 5;
-            # 78 is gaze_core::cpu::EXIT_UNSUPPORTED_CPU (no AVX2), 77 a template-storage block.
+            # 78 is gaze_core::cpu::EXIT_UNSUPPORTED_CPU (no AVX2), 77 needs a repair first.
             RestartPreventExitStatus = "78 77";
             StateDirectory = "gaze";
             StateDirectoryMode = "0700";
@@ -447,7 +480,9 @@ in
           # `pam_fprintd` occupies its slot for the full timeout. Sharing that slot
           # would delay whichever module runs second, so use a separate slot when possible.
           slot =
-            if readerHasFingerprintSlot && !p11HasSmartcardSlot && smartcardRunsUpFront then
+            if cfg.kde.faceMethod then
+              "kde-face"
+            else if readerHasFingerprintSlot && !p11HasSmartcardSlot && smartcardRunsUpFront then
               "kde-smartcard"
             else
               "kde-fingerprint";
@@ -459,7 +494,9 @@ in
           security.pam.services.${slot}.text = ''
             auth       requisite                      pam_nologin.so
             auth       requisite                      pam_faillock.so preauth
-            auth       [success=done default=ignore]  ${cfg.package}/lib/security/pam_gaze.so
+            auth       [success=done default=${
+              if cfg.kde.faceMethod then "die" else "ignore"
+            }]  ${cfg.package}/lib/security/pam_gaze.so
           ''
           + lib.optionalString shareWithReader ''
             auth       sufficient                     ${pkgs.fprintd}/lib/security/pam_fprintd.so
@@ -476,6 +513,10 @@ in
           security.pam.services.kde.gaze.enable = lib.mkDefault false;
         }
       ))
+
+      (lib.mkIf cfg.kde.systemSettings {
+        environment.systemPackages = [ cfg.kde.settingsPackage ];
+      })
 
       (lib.mkIf cfg.kde.loginScreen {
         security.pam.services.plasmalogin.gaze.enable = lib.mkDefault true;
@@ -551,8 +592,7 @@ in
         security.pam.services."gdm-face".text = ''
           auth       required                     pam_env.so
           auth       requisite                    ${pamPackage}/lib/security/pam_faillock.so preauth
-          auth       [success=2 auth_err=ignore default=1] ${cfg.package}/lib/security/pam_gaze.so
-          auth       [default=die]                 ${pamPackage}/lib/security/pam_faillock.so authfail
+          auth       [success=1 default=ignore]    ${cfg.package}/lib/security/pam_gaze.so
           auth       requisite                    pam_deny.so
           auth       required                     ${pamPackage}/lib/security/pam_faillock.so authsucc
           auth       required                     pam_permit.so

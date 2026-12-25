@@ -2,8 +2,56 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use gaze_core::dbus::DaemonState;
 
-pub(super) fn check_systemd(report: &mut Report) {
+pub(super) fn check_service(report: &mut Report) {
+    match InitSystem::detect() {
+        InitSystem::Systemd => check_systemd(report),
+        InitSystem::Dinit => check_dinit(report),
+    }
+}
+
+fn check_dinit(report: &mut Report) {
+    let init = InitSystem::Dinit;
+    match gaze_core::init::dinit_gazed_state() {
+        DaemonState::Starting => report.pass("后台服务", "gazed 正在 dinit 下运行"),
+        DaemonState::NotInstalled => report.error(
+            "后台服务",
+            "尚未安装 gazed 的 dinit 服务",
+            "请重新安装 gaze-zh 软件包，其中包含 /usr/lib/dinit.d/gazed。",
+        ),
+        DaemonState::Disabled => report.error(
+            "后台服务",
+            "gazed 未运行",
+            format!(
+                "请运行 `{}`；如果再次停止，请检查 `{}`。",
+                init.enable_now(),
+                init.logs(100)
+            ),
+        ),
+        DaemonState::Stopped | DaemonState::Failed => report.error(
+            "后台服务",
+            "gazed 未运行",
+            format!(
+                "请运行 `{}`；如果再次停止，请检查 `{}`。",
+                init.start(),
+                init.logs(100)
+            ),
+        ),
+    }
+
+    if gaze_core::init::dinit_gazed_enabled() {
+        report.pass("自动启动", "gazed 已启用开机启动");
+    } else {
+        report.warning(
+            "自动启动",
+            "gazed 未启用开机启动",
+            format!("请运行 `{}`，确保重启后仍可进行认证。", init.enable_now()),
+        );
+    }
+}
+
+fn check_systemd(report: &mut Report) {
     if !Path::new("/run/systemd/system").exists() {
         report.warning(
             "systemd",
@@ -142,9 +190,12 @@ pub(super) fn check_config(report: &mut Report) -> Option<Config> {
         }
         Err(err) => {
             report.error(
-                "配置",
+                "Configuration",
                 format!("无法加载 {CONFIG_PATH}：{err}"),
-                "检查文件并修正 TOML 语法，然后运行 `sudo systemctl restart gazed`。",
+                format!(
+                    "请检查文件并修正 TOML 语法，再运行 `{}`。",
+                    InitSystem::detect().restart()
+                ),
             );
             return None;
         }
@@ -201,9 +252,10 @@ pub(super) fn config_findings(config: &Config) -> Vec<Check> {
 
     for err in config.security.validation_errors() {
         let fix = match err.field {
-            SecurityField::Level | SecurityField::ModelQuality => {
-                "使用 `gaze config` 选择受支持的安全级别。"
+            SecurityField::Level => {
+                "请通过 `gaze config` 选择支持的安全级别。修正前 Gaze 将按 `maximum` 的严格程度匹配，可能更容易拒绝您的人脸。"
             }
+            SecurityField::ModelQuality => "使用 `gaze config` 选择受支持的安全级别。",
             SecurityField::Threshold => {
                 "在 /etc/gaze/config.toml 中设置有效的自定义 RGB 和红外阈值。"
             }

@@ -7,6 +7,7 @@ use std::ffi::{CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use tracing::{debug, info, warn};
 
 #[derive(Debug)]
 pub struct RuntimeLibrary {
@@ -76,7 +77,7 @@ pub fn prepare_environment(config: &InferenceConfig) -> anyhow::Result<()> {
             let Err(error) = library_version(&acceleration::provider_runtime(provider)) else {
                 return Ok(());
             };
-            tracing::warn!(provider, error = %format!("{error:#}"), "厂商运行库不可用；移除其库路径后重新启动");
+            warn!(provider, error = %format!("{error:#}"), "厂商运行库不可用；移除其库路径后重新启动");
             let mut command = std::process::Command::new(std::env::current_exe()?);
             command
                 .args(std::env::args_os().skip(1))
@@ -99,7 +100,7 @@ pub fn prepare_environment(config: &InferenceConfig) -> anyhow::Result<()> {
     };
     let paths = paths.trim();
     if paths.is_empty() || !paths.split(':').all(|p| Path::new(p).is_absolute()) {
-        tracing::warn!(path = %file.display(), "厂商库目录无效；尝试不使用这些目录加载运行库");
+        warn!(path = %file.display(), "厂商库目录无效；尝试不使用这些目录加载运行库");
         return Ok(());
     }
     let mut search = paths.to_string();
@@ -238,7 +239,7 @@ pub fn initialize_runtime(config: &InferenceConfig) -> anyhow::Result<&'static R
                 .with_global_thread_pool(pool)
                 .with_logger(std::sync::Arc::new(
                     |level, category, _id, _location, message| {
-                        tracing::debug!(target: "ort", "[{category}] ({level:?}) {message}");
+                        debug!(target: "ort", "[{category}] ({level:?}) {message}");
                     },
                 ))
                 .build()?;
@@ -257,7 +258,7 @@ pub fn initialize_runtime(config: &InferenceConfig) -> anyhow::Result<&'static R
                 } else {
                     None
                 };
-                tracing::info!(path = %path.display(), %version, provider = active_provider, "已加载 ONNX Runtime");
+                info!(path = %path.display(), %version, provider = active_provider, "已加载 ONNX Runtime");
                 let runtime = RuntimeLibrary {
                     path,
                     version,

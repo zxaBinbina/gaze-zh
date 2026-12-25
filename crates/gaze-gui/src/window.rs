@@ -6,11 +6,14 @@ use crate::dialog::config::show_config_dialog;
 use crate::i18n::{tr, trf};
 use gaze_core::dbus::{
     CaptureStatus, DaemonState, GazeProxy, connect_gaze, dbus_error_message,
-    dbus_is_file_not_found, dbus_is_not_activatable, gazed_unit_state_on, load_config_from_daemon,
+    dbus_is_file_not_found, dbus_is_not_activatable, gazed_unit_state_on, load_cameras_from_daemon,
+    load_config_from_daemon,
 };
+use gaze_core::init::InitSystem;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
+use tracing::warn;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -73,6 +76,15 @@ fn add_toast(window: &libadwaita::ApplicationWindow, text: impl AsRef<str>) -> l
         overlay.add_toast(toast.clone());
     }
     toast
+}
+
+pub(crate) fn close_on_escape(window: &libadwaita::Window) {
+    let shortcuts = gtk4::ShortcutController::new();
+    shortcuts.add_shortcut(gtk4::Shortcut::new(
+        gtk4::ShortcutTrigger::parse_string("Escape"),
+        Some(gtk4::NamedAction::new("window.close")),
+    ));
+    window.add_controller(shortcuts);
 }
 
 pub(crate) fn show_error(window: &libadwaita::ApplicationWindow, title: &str, detail: &str) {
@@ -215,13 +227,15 @@ async fn confirm_face_removal(window: &libadwaita::ApplicationWindow, face_name:
     dialog.choose_future().await == "remove"
 }
 
-fn daemon_state_command(state: Option<DaemonState>) -> Option<&'static str> {
+fn daemon_state_command(state: Option<DaemonState>, init: InitSystem) -> Option<String> {
     match state {
-        Some(DaemonState::Failed) => Some(
-            "gaze doctor\njournalctl -u gazed -n 50\nFor TPM recovery: sudoedit /etc/gaze/config.toml\nThen: sudo systemctl restart gazed",
-        ),
-        Some(DaemonState::Disabled) => Some("sudo systemctl enable --now gazed"),
-        Some(DaemonState::Stopped) => Some("sudo systemctl start gazed"),
+        Some(DaemonState::Failed) => Some(format!(
+            "gaze doctor\n{}\nFor TPM recovery: sudoedit /etc/gaze/config.toml\nThen: {}",
+            init.logs(50),
+            init.restart()
+        )),
+        Some(DaemonState::Disabled) => Some(init.enable_now().to_string()),
+        Some(DaemonState::Stopped) => Some(init.start().to_string()),
         Some(DaemonState::NotInstalled | DaemonState::Starting) | None => None,
     }
 }
@@ -293,7 +307,7 @@ impl StatusView {
     fn set_child(&self, child: Option<&impl IsA<gtk4::Widget>>) {
         self.slot.set_child(child);
         self.slot
-            .set_visible(child.is_some_and(|child| child.as_ref().is_visible()));
+            .set_visible(child.is_some_and(|child| child.as_ref().get_visible()));
     }
 
     fn set_action_visible(&self, visible: bool) {
@@ -312,8 +326,8 @@ fn show_daemon_state(status_page: &StatusView, state: Option<DaemonState>) -> Du
     let (title, description, retry) = daemon_state_text(state);
     status_page.set_title(title);
     status_page.set_description(Some(description));
-    let command = daemon_state_command(state).map(|text| {
-        let label = gtk4::Label::new(Some(text));
+    let command = daemon_state_command(state, InitSystem::detect()).map(|text| {
+        let label = gtk4::Label::new(Some(&text));
         label.set_selectable(true);
         label.set_justify(gtk4::Justification::Center);
         label.add_css_class("monospace");
@@ -426,8 +440,8 @@ async fn begin_face_capture(
         futures::future::Either::Right(_) => false,
     };
 
-    let camera = match load_config_from_daemon(proxy).await {
-        Ok(cfg) => capture::CameraSetup::from_config(&cfg.cameras),
+    let camera = match load_cameras_from_daemon(proxy).await {
+        Ok(cameras) => capture::CameraSetup::from_config(&cameras),
         Err(_) => capture::CameraSetup::fallback(),
     };
     let feed = capture::prepare_camera_feed(&camera);
@@ -785,6 +799,8 @@ pub fn build_window(app: &libadwaita::Application, username: &str) {
 
                     let mut diagnostics = proxy.receive_verify_diagnostic().await.ok();
 
+                    let cameras = load_cameras_from_daemon(&proxy).await.unwrap_or_default();
+
                     if proxy.verify_start("any").await.is_err() {
                         let _ = proxy.release().await;
                         finish(tr("Could not start recognition. Run gaze doctor and check that a usable face profile is enrolled."), TestOutcome::Failed);
@@ -796,7 +812,6 @@ pub fn build_window(app: &libadwaita::Application, username: &str) {
 
                     // Without a deadline of its own the button stays stuck for as long as the
                     // daemon withholds a verdict.
-                    let cameras = gaze_core::config::Config::load().unwrap_or_default().cameras;
                     let deadline =
                         glib::timeout_future(gaze_core::dbus::verify_client_timeout(&cameras));
                     let mut deadline = std::pin::pin!(deadline);
@@ -928,7 +943,7 @@ pub fn build_window(app: &libadwaita::Application, username: &str) {
                 match connect_gaze().await {
                     Ok(proxy) => break Rc::new(proxy),
                     Err(err) => {
-                        tracing::warn!(%err, "暂时无法连接 Gaze 守护进程");
+                        warn!(%err, "暂时无法连接 Gaze 守护进程");
                         if !gaze_core::cpu::supports_inference() {
                             status_page.set_title(tr("Unsupported CPU"));
                             status_page
@@ -1433,6 +1448,23 @@ pub fn build_window(app: &libadwaita::Application, username: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_commands_follow_the_init_system() {
+        assert_eq!(
+            daemon_state_command(Some(DaemonState::Stopped), InitSystem::Dinit).as_deref(),
+            Some("sudo dinitctl start gazed")
+        );
+        assert_eq!(
+            daemon_state_command(Some(DaemonState::Disabled), InitSystem::Systemd).as_deref(),
+            Some("sudo systemctl enable --now gazed")
+        );
+        assert!(
+            daemon_state_command(Some(DaemonState::Failed), InitSystem::Dinit)
+                .unwrap()
+                .contains("sudo tail -n 50 /var/log/gazed.log")
+        );
+    }
 
     #[test]
     fn test_failure_text_prefers_the_most_specific_reason() {

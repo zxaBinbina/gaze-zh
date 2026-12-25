@@ -3,10 +3,17 @@
 
 import { defineVersionedConfig } from "@viteplus/versions";
 import { createHighlighter } from "shiki";
+import { withMermaid } from "vitepress-plugin-mermaid";
 import fs from "node:fs";
 import path from "node:path";
 
 const INSTALL_CMD = "curl -fsSL https://zxabinbina.cc.cd/projects/gaze/install.sh | sh";
+
+const vueCompilerFs = {
+  fileExists: fs.existsSync,
+  readFile: (file: string) => fs.readFileSync(file, "utf8"),
+  realpath: fs.realpathSync,
+};
 
 const highlightedInstall = await createHighlighter({
   themes: ["github-light", "github-dark"],
@@ -19,7 +26,10 @@ const highlightedInstall = await createHighlighter({
   }),
 );
 
-export default defineVersionedConfig({
+export default withMermaid(defineVersionedConfig({
+  vue: {
+    script: { fs: vueCompilerFs },
+  },
   vite: {
     plugins: [
       {
@@ -121,4 +131,4 @@ export default defineVersionedConfig({
       { icon: "github", link: "https://github.com/zxaBinbina/gaze-zh" },
     ],
   },
-});
+}));

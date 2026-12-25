@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::access::reconcile_account;
 use super::*;
 use zbus::interface;
 
@@ -56,8 +57,10 @@ impl AuthDaemon {
         #[zbus(header)] header: Header<'_>,
         active: bool,
     ) -> fdo::Result<()> {
-        let caller_uid = Self::caller_uid(&header).await?;
-        info!(caller_uid, active, "已注册扩展状态");
+        let uid = Self::pam_internal_write_owner(&header).await?;
+        if extension_status_is_news(uid, active, Instant::now()) {
+            info!(uid, active, "已注册扩展状态");
+        }
         Ok(())
     }
 
@@ -284,6 +287,12 @@ impl AuthDaemon {
             .map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
+    async fn verify_timeout_ms(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<u32> {
+        Self::ensure_config_read_access(&header).await?;
+        let cameras = self.current_config().await.cameras;
+        Ok(gaze_core::dbus::verify_client_timeout(&cameras).as_millis() as u32)
+    }
+
     async fn set_ir_frame_size(
         &self,
         #[zbus(signal_emitter)] ctxt: SignalEmitter<'_>,
@@ -338,6 +347,7 @@ impl AuthDaemon {
         .map_err(Self::map_user_db_error)?;
 
         let db_arc = self.db.clone();
+        let duress_lockout = self.duress_lockout.clone();
 
         let (caller_uid, target_uid) = Self::ensure_claim_camera_access(&header, &claim).await?;
         let mut rx =
@@ -727,6 +737,7 @@ impl AuthDaemon {
                                     continue;
                                 }
                             };
+                            let mut exposure = IrExposureGate::default();
 
                             while let Some(frame) = cam.next_interruptible(&stop_clone) {
                                 if stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
@@ -741,7 +752,8 @@ impl AuthDaemon {
                                     continue 'steps;
                                 }
 
-                                match dark_gate.classify(&frame) {
+                                let (frame_kind, luma) = dark_gate.classify_with_luma(&frame);
+                                match frame_kind {
                                     IrFrameKind::Lit => {}
                                     IrFrameKind::StrobeDark => continue,
                                     IrFrameKind::EmitterDark => {
@@ -752,6 +764,11 @@ impl AuthDaemon {
 
                                 let frame = checker.orient(frame);
                                 preview.offer(&frame);
+
+                                if !exposure.settled(luma) {
+                                    let _ = tx.try_send(EnrollMsg::Status(current_step, Spectrum::Ir, CaptureStatus::Ready));
+                                    continue;
+                                }
 
                                 let (status, result_opt) = {
                                     let mut recognizer = recognizer_ir_arc.blocking_lock();
@@ -804,6 +821,7 @@ impl AuthDaemon {
                         }
                     };
 
+                    let mut exposure = IrExposureGate::default();
                     let mut last_processed_step = usize::MAX;
                     let mut captured_for_step = false;
                     let mut pose_stability = EnrollmentPoseStability::default();
@@ -830,7 +848,8 @@ impl AuthDaemon {
                             continue;
                         }
 
-                        match dark_gate.classify(&frame) {
+                        let (frame_kind, luma) = dark_gate.classify_with_luma(&frame);
+                        match frame_kind {
                             IrFrameKind::Lit => {}
                             IrFrameKind::StrobeDark => continue,
                             IrFrameKind::EmitterDark => {
@@ -841,6 +860,11 @@ impl AuthDaemon {
 
                         let frame = checker.orient(frame);
                         preview.offer(&frame);
+
+                        if !exposure.settled(luma) {
+                            let _ = tx.try_send(EnrollMsg::Status(current_step, Spectrum::Ir, CaptureStatus::Ready));
+                            continue;
+                        }
 
                         let prompt = prompts[current_step];
 
@@ -1035,7 +1059,7 @@ impl AuthDaemon {
                         .map_or(0, |d| d.as_secs());
                     Some(db.next_template_id(&username, &face_name, now_secs).and_then(|template_id| {
                         db.add_template(&username, &face_name, &template_id, captured_embeddings)
-                    }).and_then(|_| db.reconcile_owner(&username, target_uid).map(|_| ())))
+                    }).and_then(|_| reconcile_account(&mut db, &duress_lockout, &username, target_uid, &LocalAccounts::read())))
                 } else {
                     None
                 };
@@ -1197,8 +1221,19 @@ impl AuthDaemon {
         username: String,
     ) -> fdo::Result<bool> {
         Self::ensure_face_write_access(&header, &username, POLKIT_ACTION_MANAGE_FACES).await?;
-        let mut db = self.db.lock().await;
-        db.clear_user(&username).map_err(Self::map_user_db_error)?;
+        // Deleting the faces lifts the lockout too, and the authorization above may be a kept one.
+        let duress_locked = self.duress_lockout.is_locked(&username);
+        if duress_locked {
+            Self::ensure_face_write_access(&header, &username, POLKIT_ACTION_CLEAR_DURESS).await?;
+        }
+        self.db
+            .lock()
+            .await
+            .clear_user(&username)
+            .map_err(Self::map_user_db_error)?;
+        if duress_locked {
+            self.clear_duress_lockout(&username)?;
+        }
         Ok(true)
     }
 
@@ -1208,6 +1243,8 @@ impl AuthDaemon {
         username: String,
     ) -> fdo::Result<bool> {
         Self::ensure_user_query_access(&header, &username, POLKIT_ACTION_MANAGE_FACES).await?;
+        self.reconcile_template_owner(&username, Self::username_uid(&username)?)
+            .await?;
         Ok(self.duress_lockout.is_locked(&username))
     }
 
@@ -1219,14 +1256,7 @@ impl AuthDaemon {
         // Owning the account does not prove a password login. Root PAM callers
         // clear after successful authentication; manual clears need a fresh challenge.
         Self::ensure_face_write_access(&header, &username, POLKIT_ACTION_CLEAR_DURESS).await?;
-        let cleared = self
-            .duress_lockout
-            .clear(&username)
-            .map_err(|e| fdo::Error::Failed(format!("无法解除胁迫锁定：{e}")))?;
-        if cleared {
-            info!("已解除 {} 的胁迫锁定；人脸认证已恢复可用", username);
-        }
-        Ok(cleared)
+        self.clear_duress_lockout(&username)
     }
 
     // The value depends on who asks, so there is no single value to broadcast. zbus would
@@ -1383,20 +1413,29 @@ impl AuthDaemon {
         unlock_kwallet: bool,
     ) -> fdo::Result<()> {
         Self::ensure_authorized(&header, POLKIT_ACTION_MANAGE_CONFIG).await?;
-        let mut config = gaze_core::dbus::config_update_from_property(config, unlock_gnome_keyring)
-            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
-        config.storage.unlock_kwallet = unlock_kwallet;
-        config
-            .storage
-            .validate_keyring(&config.liveness)
-            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
-        self.apply_config(move |current| {
-            config
-                .cameras
-                .set_ir_frame_size(current.cameras.ir_frame_size());
-            config.cameras.auto_rotate = current.cameras.auto_rotate;
-            Ok(config)
-        })
+        self.replace_config(config, unlock_gnome_keyring, unlock_kwallet, None)
+            .await?;
+        self.config_invalidate(&ctxt).await.map_err(Into::into)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn set_config_with_ir_frame_size(
+        &self,
+        #[zbus(signal_emitter)] ctxt: SignalEmitter<'_>,
+        #[zbus(header)] header: Header<'_>,
+        config: zbus::OwnedVariant,
+        unlock_gnome_keyring: bool,
+        unlock_kwallet: bool,
+        width: u32,
+        height: u32,
+    ) -> fdo::Result<()> {
+        Self::ensure_authorized(&header, POLKIT_ACTION_MANAGE_CONFIG).await?;
+        self.replace_config(
+            config,
+            unlock_gnome_keyring,
+            unlock_kwallet,
+            Some((width, height)),
+        )
         .await?;
         self.config_invalidate(&ctxt).await.map_err(Into::into)
     }

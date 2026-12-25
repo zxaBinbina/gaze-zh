@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::access::reconcile_account;
 use super::*;
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use tracing::debug;
 
 #[derive(Clone)]
 pub struct WakePrewarm {
@@ -44,7 +47,7 @@ async fn trigger_wake_prewarm(prewarm: WakePrewarm, conn: zbus::Connection) {
         Ok(true) => {}
         Ok(false) => return,
         Err(err) => {
-            tracing::debug!(error = %err, "已跳过唤醒时的红外预热：无法读取会话锁定状态");
+            debug!(error = %err, "已跳过唤醒时的红外预热：无法读取会话锁定状态");
             return;
         }
     }
@@ -82,11 +85,11 @@ async fn trigger_wake_prewarm(prewarm: WakePrewarm, conn: zbus::Connection) {
     let cam = match opened {
         Ok(Ok(cam)) => cam,
         Ok(Err(err)) => {
-            tracing::debug!(error = %err, "已跳过唤醒时的红外预热");
+            debug!(error = %err, "已跳过唤醒时的红外预热");
             return;
         }
         Err(err) => {
-            tracing::debug!(error = %err, "唤醒时的红外预热任务失败");
+            debug!(error = %err, "唤醒时的红外预热任务失败");
             return;
         }
     };
@@ -122,7 +125,7 @@ async fn trigger_wake_prewarm(prewarm: WakePrewarm, conn: zbus::Connection) {
         };
         if let Some(slot) = expired {
             tokio::task::spawn_blocking(move || drop(slot));
-            tracing::debug!(generation, "已释放长时间未使用的唤醒预热红外摄像头");
+            debug!(generation, "已释放长时间未使用的唤醒预热红外摄像头");
         }
     });
 }
@@ -284,6 +287,95 @@ pub(super) enum SleepHold {
     LidClosed,
 }
 
+fn forget_deleted_accounts(
+    db: &mut UserDatabase,
+    duress_lockout: &DuressLockout,
+    accounts: &LocalAccounts,
+) -> Result<(), UserDbError> {
+    for username in db.deleted_accounts(accounts)? {
+        if let Err(error) = duress_lockout.clear(&username) {
+            warn!(username, %error, "无法解除已删除账户的胁迫锁定");
+        }
+        db.forget_account(&username)?;
+        info!(username, "账户已删除，其人脸模板已移除");
+    }
+    Ok(())
+}
+
+/// Records from older versions lack the time that dates a later deletion.
+fn date_owner_records(
+    db: &mut UserDatabase,
+    duress_lockout: &DuressLockout,
+    resolved: &[(String, u32)],
+    accounts: &LocalAccounts,
+) {
+    for (username, uid) in resolved {
+        // A directory account can shadow a local one that has the same name and another UID.
+        if accounts.local_uid(username) == Some(*uid)
+            && let Err(error) = reconcile_account(db, duress_lockout, username, *uid, accounts)
+        {
+            warn!(username, %error, "无法记录这些人脸模板的所有者");
+        }
+    }
+}
+
+/// Forget accounts deleted while the daemon was stopped, then keep watching for deletions.
+pub fn watch_deleted_accounts(db: Arc<Mutex<UserDatabase>>, duress_lockout: Arc<DuressLockout>) {
+    let inotify = Inotify::init(InitFlags::IN_CLOEXEC).and_then(|inotify| {
+        let changes = AddWatchFlags::IN_MOVED_TO | AddWatchFlags::IN_CLOSE_WRITE;
+        inotify.add_watch("/etc", changes).map(|_| inotify)
+    });
+    std::thread::spawn(move || {
+        // Always read the accounts under the lock, so the list is newer than every record.
+        let forget_deleted = || {
+            let mut store = db.blocking_lock();
+            let accounts = LocalAccounts::read();
+            if let Err(error) = forget_deleted_accounts(&mut store, &duress_lockout, &accounts) {
+                warn!(%error, "无法移除已删除账户的人脸模板");
+            }
+            store.enrolled_users()
+        };
+        // Resolving names can wait on the network, so do it without the lock.
+        let resolved: Vec<_> = forget_deleted()
+            .into_iter()
+            .filter_map(|username| {
+                let uid = AuthDaemon::username_uid(&username).ok()?;
+                Some((username, uid))
+            })
+            .collect();
+        let mut store = db.blocking_lock();
+        let accounts = LocalAccounts::read();
+        date_owner_records(&mut store, &duress_lockout, &resolved, &accounts);
+        drop(store);
+
+        let inotify = match inotify {
+            Ok(inotify) => inotify,
+            Err(error) => {
+                warn!(%error, "无法监测账户删除事件");
+                return;
+            }
+        };
+        loop {
+            match inotify.read_events() {
+                Ok(events) => {
+                    if !events
+                        .iter()
+                        .any(|event| event.name.as_deref() == Some("passwd".as_ref()))
+                    {
+                        continue;
+                    }
+                    forget_deleted();
+                }
+                Err(nix::errno::Errno::EINTR) => {}
+                Err(error) => {
+                    warn!(%error, "已停止监测账户删除事件");
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// Subscribe to NameOwnerChanged, resolving only once the match rule is installed. Call it
 /// before requesting the well-known name, or a sender vanishing in between strands the claim.
 pub async fn subscribe_claim_owners(
@@ -435,8 +527,67 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_or_recreated_account_leaves_no_faces_or_duress_lockout() {
+        let temp = tempfile::tempdir().unwrap();
+        let users = temp.path().join("users");
+        let passwd = temp.path().join("passwd");
+        let backup = temp.path().join("passwd-");
+        let mut db = UserDatabase::new(users.to_str().unwrap(), 4).unwrap();
+        let duress = DuressLockout::new(temp.path().join("duress"));
+        let accounts = |names: &[&str]| {
+            let lines: String = names
+                .iter()
+                .map(|name| format!("{name}:x:1500:1500::/:/bin/sh\n"))
+                .collect();
+            std::fs::write(&passwd, lines).unwrap();
+            LocalAccounts::read_from(&passwd, &backup)
+        };
+        for name in ["bob", "eve"] {
+            let face = vec![(Array1::from_vec(vec![1.0, 0.0]), Spectrum::Rgb)];
+            db.add_template(name, "face", "1", face).unwrap();
+            duress.lock(name).unwrap();
+        }
+        let both = accounts(&["root", "bob", "eve"]);
+        for name in ["bob", "eve"] {
+            reconcile_account(&mut db, &duress, name, 1500, &both).unwrap();
+        }
+        forget_deleted_accounts(&mut db, &duress, &both).unwrap();
+        assert!(duress.is_locked("bob") && duress.is_locked("eve"));
+
+        forget_deleted_accounts(&mut db, &duress, &accounts(&["root", "eve"])).unwrap();
+        assert!(!duress.is_locked("bob") && duress.is_locked("eve"));
+        assert_eq!(db.enrolled_users(), ["eve"]);
+
+        reconcile_account(&mut db, &duress, "eve", 1600, &both).unwrap();
+        assert!(!duress.is_locked("eve"));
+        assert!(db.enrolled_users().is_empty());
+    }
+
+    #[test]
+    fn a_directory_account_that_shadows_a_local_one_keeps_its_faces() {
+        let temp = tempfile::tempdir().unwrap();
+        let users = temp.path().join("users");
+        let passwd = temp.path().join("passwd");
+        std::fs::write(
+            &passwd,
+            "root:x:0:0::/:/bin/sh\nbob:x:1500:1500::/:/bin/sh\n",
+        )
+        .unwrap();
+        let accounts = LocalAccounts::read_from(&passwd, &temp.path().join("passwd-"));
+        let mut db = UserDatabase::new(users.to_str().unwrap(), 4).unwrap();
+        let duress = DuressLockout::new(temp.path().join("duress"));
+        let face = vec![(Array1::from_vec(vec![1.0, 0.0]), Spectrum::Rgb)];
+        db.add_template("bob", "face", "1", face).unwrap();
+        for _ in 0..2 {
+            reconcile_account(&mut db, &duress, "bob", 70_000, &accounts).unwrap();
+            date_owner_records(&mut db, &duress, &[("bob".into(), 70_000)], &accounts);
+        }
+        assert_eq!(db.enrolled_users(), ["bob"]);
+    }
+
+    #[test]
     fn resume_markers_survive_stop_start_until_reboot_in_both_units() {
-        let unit = include_str!("../../../../packaging/config/gazed.service");
+        let unit = include_str!("../../../../packaging/systemd/gazed.service");
         let nix = include_str!("../../../../packaging/nix/nixos-module.nix");
         assert!(
             unit.lines()

@@ -12,6 +12,16 @@ use gaze_core::ir::devices::{camera_function_of, find_device, usb_ids_of, video_
 
 use super::*;
 
+const NV12_IR_CAMERAS: &[(u16, u16)] = &[(0x413c, 0xc015)];
+
+pub(super) fn is_nv12_ir_camera(ids: (u16, u16)) -> bool {
+    NV12_IR_CAMERAS.contains(&ids)
+}
+
+pub(super) fn node_streams_ir_as_nv12(node: &str) -> bool {
+    usb_ids_of(node).is_some_and(is_nv12_ir_camera)
+}
+
 pub(super) fn requires_forced_ir_yuy2(vid: u16, pid: u16, want_color: bool) -> bool {
     !want_color && find_device(vid, pid).is_some_and(|device| device.requires_ir_yuy2)
 }
@@ -286,6 +296,29 @@ pub(super) fn classify_source(source: &str, want_color: bool) -> anyhow::Result<
     Ok(SourceElement::Element(source.to_string()))
 }
 
+/// Checks the form of a source only, so a camera that is unplugged right now still passes.
+pub fn validate_source(source: &str) -> anyhow::Result<()> {
+    let SourceElement::Element(element) = classify_source(source, true)? else {
+        return Ok(());
+    };
+    let name = element.split_whitespace().next().unwrap_or_default();
+    anyhow::ensure!(
+        name.ends_with("src") || element.contains('!') || element.starts_with("/dev/v4l/"),
+        "{source:?} 不是摄像头源；请使用 \"primary\"、\"/dev/video<n>\"、\"usb:VVVV:PPPP\"、\"libcamera:<name>\" 或 GStreamer 源"
+    );
+    Ok(())
+}
+
+/// Whether the daemon accepts this form of source, which rules out custom pipelines.
+pub fn is_privileged_source(source: &str) -> bool {
+    let source = source.trim();
+    source == DEFAULT_RGB_CAMERA
+        || parse_usb_spec(source).is_some()
+        || is_video_node(source)
+        || parse_libcamera_spec(source).is_some()
+        || v4l2_fallback_for(source) != V4l2Fallback::None
+}
+
 /// Parse a `usb:VVVV:PPPP` spec (hex VID:PID) into its numeric ids.
 pub fn parse_usb_spec(source: &str) -> Option<(u16, u16)> {
     let (vid, pid) = source.trim().strip_prefix("usb:")?.split_once(':')?;
@@ -446,8 +479,10 @@ fn probe_v4l2_source_nodes() -> V4l2Nodes {
         .filter(|device| is_raw_video_source(device, &raw_caps))
         .filter_map(|device| {
             let node = device_video_node(device)?;
-            seen.insert(node.clone())
-                .then(|| (node, has_color_caps(device)))
+            seen.insert(node.clone()).then(|| {
+                let color = is_color_source(device, Some(&node));
+                (node, color)
+            })
         })
         .collect();
     nodes.sort_by_key(|(node, _)| video_node_index(node).unwrap_or(u32::MAX));
@@ -1063,6 +1098,21 @@ pub(super) fn node_from_pipewire_target(target: &str, want_color: bool) -> Optio
 mod tests {
     use super::*;
 
+    #[test]
+    fn custom_pipelines_are_valid_sources_but_not_privileged_ones() {
+        for source in [
+            "v4l2src device=/dev/video0",
+            "videotestsrc ! videoconvert",
+            "pipewiresrc path=42",
+        ] {
+            validate_source(source).unwrap();
+            assert!(!is_privileged_source(source), "{source}");
+        }
+        assert!(is_privileged_source("pipewiresrc"));
+        assert!(is_privileged_source(" /dev/video0 "));
+        assert!(!is_privileged_source("/dev/video"));
+    }
+
     fn node(path: &str, color: bool) -> (String, bool) {
         (path.to_string(), color)
     }
@@ -1604,6 +1654,13 @@ mod tests {
         assert_eq!(parse_usb_spec("usb:046d"), None);
         assert_eq!(parse_usb_spec("usb:zzzz:085e"), None);
         assert_eq!(parse_usb_spec("primary"), None);
+    }
+
+    #[test]
+    fn only_listed_cameras_stream_ir_as_nv12() {
+        assert!(is_nv12_ir_camera((0x413c, 0xc015)));
+        assert!(!is_nv12_ir_camera((0x413c, 0xc016)));
+        assert!(!is_nv12_ir_camera((0x046d, 0x085e)));
     }
 
     #[test]

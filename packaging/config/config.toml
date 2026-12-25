@@ -75,9 +75,9 @@ abort_if_lid_closed = true
 # gazed 重启后此状态会重置。
 abort_before_first_resume = false
 # 锁屏或登录界面匹配人脸后要求明确确认。
-# KDE 生物认证通道（kde-fingerprint、kde-smartcard、plasmalogin-fingerprint）
-# 无法回传确认响应，因此在这些界面要求确认会改用密码认证。
-# 请查看 gaze doctor 和 KDE 指南。
+# KDE 生物认证通道（kde-fingerprint、kde-smartcard、kde-face、
+# plasmalogin-fingerprint）无法回传确认响应，因此在这些界面要求确认
+# 会改用密码认证。请查看 gaze doctor 和 KDE 指南。
 require_confirmation_lock_screen = false
 # sudo、su、polkit 等提权操作匹配人脸后要求确认。
 # 关闭后，以你的身份运行的程序可在你位于摄像头前时通过人脸认证获得 root 权限。

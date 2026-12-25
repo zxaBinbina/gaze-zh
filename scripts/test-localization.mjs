@@ -21,7 +21,7 @@ const pamText = name => {
 const prompts = ['CONFIRMATION_PROMPT', 'LOOK_PROMPT', 'LOOK_OR_PASSWORD_PROMPT',
     'LOOK_AFTER_PASSWORD_PROMPT', 'FACE_VERIFIED', 'FACE_NOT_RECOGNIZED',
     'FACE_NOT_DETECTED', 'FACE_TOO_DARK', 'FACE_TIMED_OUT', 'FACE_UNAVAILABLE',
-    'FACE_PASSWORD_REQUIRED',
+    'FACE_PASSWORD_REQUIRED', 'KEYRING_UNAVAILABLE',
     'TYPED_CONFIRMATION_PROMPT', 'FINISH_PROMPT_HINT'];
 
 test('PAM terminal and graphical prompts stay Chinese after upstream sync', () => {
@@ -68,6 +68,7 @@ for (const desktop of ['gnome-shell', 'cinnamon']) {
     test(`${desktop}: admin password refusals stay Chinese without confirming authentication`, () => {
         const expected = pamText('FACE_PASSWORD_REQUIRED');
         assert.equal(api.passwordRequired('GAZE_MSG_PASSWORD_REQUIRED'), expected);
+        assert.equal(api.passwordRequired('GAZE_MSG_KEYRING_UNAVAILABLE'), pamText('KEYRING_UNAVAILABLE'));
         assert.equal(api.safeGettext("Changing Gaze's settings or faces needs your password."), expected);
         assert.equal(api.isFaceVerifiedMessage(expected), false);
         assert.equal(api.isConfirmationMessage(expected), false);
@@ -78,7 +79,9 @@ for (const desktop of ['gnome-shell', 'cinnamon']) {
             'Please look at the camera', 'Please look at the camera or enter password',
             'Face not recognized. Enter your password.', 'Face not detected. Enter your password.',
             'Face authentication timed out. Enter your password.',
-            'Face authentication unavailable. Enter your password.']) {
+            'Face authentication unavailable. Enter your password.',
+            'Keyring unlock unavailable. Enter your password.',
+            'Keyring unlock unavailable. Please enter your password.']) {
             assert.match(api.safeGettext(text), /[\u4e00-\u9fff]/, text);
         }
         assert.equal(api.safeGettext('alice-work'), 'alice-work', 'user text stays intact');
@@ -210,4 +213,27 @@ test('Hyprlock removal displays the shipped Chinese notice', () => {
     assert.match(output, /PAM 服务已移除/);
     assert.match(output, /hyprlock-gaze/);
     assert.doesNotMatch(output, /service removed|will fall back/);
+});
+
+
+test('configuration values and PAM protocol tokens stay untranslated', async () => {
+    const config = await read('crates/gaze-core/src/config/mod.rs');
+    const options = [...config.matchAll(/pub const [A-Z_]+_OPTIONS:[\s\S]*?= \[([\s\S]*?)\];/g)];
+    assert.ok(options.length >= 7);
+    for (const [, values] of options) assert.doesNotMatch(values, /[\u4e00-\u9fff]/);
+    const dbus = await read('crates/gaze-core/src/dbus.rs');
+    assert.match(dbus, /GAZE_MSG_KEYRING_UNAVAILABLE: &str = "GAZE_MSG_KEYRING_UNAVAILABLE"/);
+    assert.match(dbus, /GAZE_CONFIRMED: &str = "GAZE_CONFIRMED"/);
+});
+
+test('KDE Face method help and dinit refusal notices are Chinese', async () => {
+    const path = new URL('../integrations/kde/gaze-kde-pam', import.meta.url);
+    const output = execFileSync('sh', [fileURLToPath(path), '--help'], {encoding: 'utf8'});
+    assert.match(output, /enable-face\s+改用 Plasma 6\.8/);
+    assert.doesNotMatch(output, /Usage:|Run Gaze|Report what/);
+    const wrapper = await read('packaging/dinit/gazed-dinit.sh');
+    assert.match(wrapper, /修正原因前 dinit 不会重新启动它/);
+    const removal = await read('packaging/scriptlets/prerm-rpm.sh');
+    assert.match(removal, /密码仍可使用/);
+    assert.doesNotMatch(removal, /Passwords keep working/);
 });

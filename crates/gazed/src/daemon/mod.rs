@@ -21,11 +21,11 @@ use crate::liveness::{IrLivenessDetector, LivenessDetector};
 use crate::orientation::OrientationWatch;
 use crate::preview::PreviewStream;
 use crate::recognize::FaceRecognizer;
-use crate::users::{UserDatabase, UserDbError};
+use crate::users::{LocalAccounts, OwnerCheck, UserDatabase, UserDbError};
 use gaze_core::config::{CONFIG_PATH, Config};
 use gaze_core::dbus::{CaptureStatus, DbusConfig, EnrollPrompt, VerifyResult};
 use gaze_core::desktop::{
-    GDM_DCONF_FACE_AUTH_KEY, GDM_FACE_OVERRIDE_PATH, gdm_face_auth_from_dconf,
+    GDM_DCONF_FACE_AUTH_KEY, GDM_DCONF_PROFILE, GDM_FACE_OVERRIDE_PATH, gdm_face_auth_from_dconf,
     gdm_greeter_dconf_source,
 };
 use gaze_core::ir::led::IrLed;
@@ -34,8 +34,8 @@ use gaze_vision::camera::{
 };
 use gaze_vision::detect::FaceDetector;
 use gaze_vision::face::{
-    EnrollmentPoseStability, FaceChecker, IrDarkFrameGate, IrFrameKind, RgbFrameKind,
-    RgbWarmupGate, Spectrum, enrollment_pose_matches,
+    EnrollmentPoseStability, FaceChecker, IrDarkFrameGate, IrExposureGate, IrFrameKind,
+    RgbFrameKind, RgbWarmupGate, Spectrum, enrollment_pose_matches,
 };
 
 mod access;
@@ -63,8 +63,10 @@ const VERIFY_RGB_FACELESS_GRACE: Duration = Duration::from_millis(500);
 const DURESS_LOCKED_DIAGNOSTIC: &str =
     "收到胁迫信号后，人脸认证已锁定。请使用密码登录，或运行 `gaze duress --clear`。";
 const LID_CLOSED_DIAGNOSTIC: &str = "笔记本盖已合上，已跳过人脸认证。";
-const DURESS_MODEL_MISSING_DIAGNOSTIC: &str = "已启用胁迫检测，但眼部模型无法加载，模型加载成功前人脸认证将保持禁用。请查看 `journalctl -u gazed`。";
-const ATTENTION_MODEL_MISSING_DIAGNOSTIC: &str = "已启用注视检测，但眼部模型无法加载，模型加载成功前人脸认证将保持禁用。请查看 `journalctl -u gazed`。";
+const DURESS_MODEL_MISSING_DIAGNOSTIC: &str =
+    "已启用胁迫检测，但眼部模型无法加载，模型加载成功前人脸认证将保持禁用。";
+const ATTENTION_MODEL_MISSING_DIAGNOSTIC: &str =
+    "已启用注视检测，但眼部模型无法加载，模型加载成功前人脸认证将保持禁用。";
 const ATTENTION_HELD_DIAGNOSTIC: &str = "人脸已匹配。请睁眼看向摄像头以继续。";
 const ATTENTION_GATE_DIAGNOSTIC: &str =
     "人脸已匹配，但未检测到睁眼正对摄像头。请看向屏幕后重试，或关闭 auth.require_attention。";
@@ -81,6 +83,7 @@ const VERIFY_NO_USABLE_TIMEOUT: Duration = Duration::from_secs(8);
 const VERIFY_SERIAL_RGB_BUDGET: Duration = Duration::from_secs(4);
 const LID_SLEEP_WAIT: Duration = Duration::from_secs(3);
 const SSH_PROC_CHAIN_MAX_DEPTH: usize = 16;
+const EXTENSION_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Aborts the claim's timeout task once the last copy of the claim is gone.
 pub struct ClaimTimeout(tokio::task::AbortHandle);
@@ -213,6 +216,26 @@ fn forget_pam_internal_sender(
         !senders.is_empty()
     });
     removed
+}
+
+/// Extensions register again before every dialog, so only a changed status is worth logging,
+/// and flipping it back and forth must not flood the journal either.
+fn extension_status_is_news(uid: u32, active: bool, now: Instant) -> bool {
+    static LOGGED: std::sync::Mutex<Vec<(u32, bool, Instant)>> = std::sync::Mutex::new(Vec::new());
+    let mut logged = LOGGED.lock().unwrap_or_else(|error| error.into_inner());
+    match logged
+        .iter_mut()
+        .find(|(logged_uid, ..)| *logged_uid == uid)
+    {
+        Some((_, last, at)) => {
+            if *last == active || now.duration_since(*at) < EXTENSION_LOG_INTERVAL {
+                return false;
+            }
+            (*last, *at) = (active, now);
+        }
+        None => logged.push((uid, active, now)),
+    }
+    true
 }
 
 fn add_pam_internal_service(
@@ -625,6 +648,19 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::oneshot::error::TryRecvError;
     use tokio::sync::{Mutex, oneshot, watch};
+
+    #[test]
+    fn repeated_extension_registrations_are_logged_once() {
+        let uid = 4_000_000;
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        assert!(extension_status_is_news(uid, true, start));
+        assert!(!extension_status_is_news(uid, true, after(60)));
+        assert!(extension_status_is_news(uid, false, after(60)));
+        assert!(!extension_status_is_news(uid, true, after(61)));
+        assert!(extension_status_is_news(uid, true, after(75)));
+        assert!(extension_status_is_news(uid + 1, true, after(75)));
+    }
 
     #[test]
     fn ir_models_are_needed_only_for_a_configured_ir_source() {

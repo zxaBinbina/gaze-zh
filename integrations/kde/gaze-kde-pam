@@ -7,6 +7,7 @@ set -eu
 # Plasma 6.8 and later start only the first.
 PAM_FILE=${GAZE_KDE_PAM_FILE:-/etc/pam.d/kde-fingerprint}
 SMARTCARD_PAM_FILE=${GAZE_KDE_SMARTCARD_PAM_FILE:-/etc/pam.d/kde-smartcard}
+FACE_PAM_FILE=${GAZE_KDE_FACE_PAM_FILE:-/etc/pam.d/kde-face}
 LIBEXEC_DIRS=${GAZE_KDE_LIBEXEC_DIRS:-/usr/libexec /usr/lib /usr/lib64 /usr/lib/*/libexec /usr/lib64/libexec}
 LOGIN_PAM_FILES=${GAZE_KDE_LOGIN_PAM_FILES-/etc/pam.d/plasmalogin /etc/pam.d/sddm}
 # Plasma Login Manager's up-front helper, where a distro ships one.
@@ -61,6 +62,10 @@ managed_block() {
 # password, `die` would deny a correct password whenever the daemon is down.
 gaze_control() {
 	case $1 in
+	"$FACE_PAM_FILE")
+		printf 'success=done default=die\n'
+		return 0
+		;;
 	"$PAM_FILE" | "$SMARTCARD_PAM_FILE" | "$LOGIN_FACE_PAM_FILE")
 		if stack_matches "$(effective_file "$1")" 'pam_faillock[.]so.*authfail' &&
 			! runs_fprintd "$(effective_file "$1")"; then
@@ -74,23 +79,25 @@ gaze_control() {
 
 usage() {
 	cat <<'EOF'
-用法：gaze-kde-pam enable|disable|enable-login|disable-login|status
+用法：gaze-kde-pam enable|enable-face|disable|enable-login|disable-login|status
 
 enable         在 KScreenLocker 的生物识别认证入口运行 Gaze（kde-fingerprint；
                如果指纹读取器已占用该入口，则使用 kde-smartcard）。
-               使用 --force 可撤销之前的 disable；升级会保留禁用状态
-disable        从该入口移除 Gaze，并在升级后保持关闭
+               使用 --force 可撤销之前的 disable 或 enable-face；升级会保留选择
+enable-face    改用 Plasma 6.8 及更新版本的人脸解锁入口
+disable        从锁屏移除 Gaze，并在升级后保持关闭
 enable-login   同时在登录界面认证栈中运行 Gaze（plasmalogin、sddm）
 disable-login  从登录界面认证栈移除 Gaze
 status         报告当前接入状态
+query          为设置页输出相同状态的 key=value 记录
 
-锁屏会自动启动人脸认证。登录界面会在提交登录表单时运行人脸认证
-（包括密码框为空时按 Enter），与指纹读取器的行为相同。
-如果登录界面自带提前启动的生物识别服务，enable-login 会使用该服务，无需提交表单。
+锁屏会自动启动人脸认证。登录界面通常在提交登录表单时启动认证，
+包括密码框留空时按 Enter 键，与指纹识别的行为一致。如果登录界面
+提供预先启动的生物认证服务，enable-login 将使用该服务，无需提交表单。
 
-设置 GAZE_KDE_PAM_FILE、GAZE_KDE_SMARTCARD_PAM_FILE、GAZE_KDE_LOGIN_PAM_FILES、
-GAZE_KDE_LOGIN_FACE_PAM_FILE、GAZE_KDE_VENDOR_PAM_DIR 或 GAZE_KDE_STATE_DIR
-可操作其他文件（用于测试）。
+设置 GAZE_KDE_PAM_FILE、GAZE_KDE_SMARTCARD_PAM_FILE、GAZE_KDE_FACE_PAM_FILE、
+GAZE_KDE_LOGIN_PAM_FILES、GAZE_KDE_LOGIN_FACE_PAM_FILE、GAZE_KDE_VENDOR_PAM_DIR
+或 GAZE_KDE_STATE_DIR 可操作其他文件（用于测试）。
 EOF
 }
 
@@ -144,6 +151,10 @@ untouched_since_install() {
 # An explicit `disable` outlives a package upgrade, which re-runs `enable`.
 opt_out_flag() {
 	printf '%s/lock-disabled' "$STATE_DIR"
+}
+
+face_flag() {
+	printf '%s/face-method' "$STATE_DIR"
 }
 
 # Remembered so a package upgrade re-applies the login opt-in without asking again.
@@ -466,16 +477,22 @@ ensure_local_copy() {
 	[ -f "$(vendor_file "$slot")" ] || return 0
 
 	mkdir -p "$(dirname "$slot")"
-	cp -p "$(vendor_file "$slot")" "$slot" || return 1
+	cp -p "$(vendor_file "$slot")" "$slot" || {
+		# A partial copy would shadow the intact vendor stack.
+		rm -f "$slot"
+		printf '无法将 %s 复制到 %s。\n' "$(vendor_file "$slot")" "$slot" >&2
+		return 1
+	}
 	mkdir -p "$STATE_DIR" 2>/dev/null || true
 	: >"$(created_flag "$slot")" 2>/dev/null || true
 	file_sum "$(vendor_file "$slot")" >"$(vendor_sum_flag "$slot")" 2>/dev/null || true
+	record_installed "$slot"
 	printf '已将 %s 复制到 %s，避免覆盖厂商认证栈。\n' \
 		"$(vendor_file "$slot")" "$slot"
 }
 
 report_vendor_drift() {
-	for slot in "$PAM_FILE" "$SMARTCARD_PAM_FILE" "$LOGIN_FACE_PAM_FILE" $LOGIN_PAM_FILES; do
+	for slot in "$PAM_FILE" "$SMARTCARD_PAM_FILE" "$FACE_PAM_FILE" "$LOGIN_FACE_PAM_FILE" $LOGIN_PAM_FILES; do
 		recorded=$(cat "$(vendor_sum_flag "$slot")" 2>/dev/null) || continue
 		[ -n "$recorded" ] || continue
 		current=$(file_sum "$(vendor_file "$slot")" 2>/dev/null) || continue
@@ -530,6 +547,65 @@ leave_idle_smartcard_slot() {
 	unwire_lock_slot "$SMARTCARD_PAM_FILE" || [ $? -eq "$NOTHING_TO_REMOVE" ]
 }
 
+face_method_setting() {
+	cat <<EOF
+
+$1
+
+    kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face $2
+EOF
+}
+
+leave_face_method() {
+	face_removed=0
+	unwire_lock_slot "$FACE_PAM_FILE" || face_removed=$?
+	if [ -f "$(face_flag)" ]; then
+		rm -f "$(face_flag)"
+		face_method_setting '已启用人脸解锁入口的用户请各自关闭，无需 sudo：' false
+	fi
+	return "$face_removed"
+}
+
+wire_face_method() {
+	ensure_local_copy "$FACE_PAM_FILE" || return 1
+	if [ ! -f "$FACE_PAM_FILE" ]; then
+		create_face_service "$FACE_PAM_FILE"
+		record_installed "$FACE_PAM_FILE"
+		printf '已创建 %s，使用 Gaze 作为人脸解锁方式。\n' "$FACE_PAM_FILE"
+	elif has_gaze "$FACE_PAM_FILE"; then
+		printf '%s 已引用 Gaze。\n' "$FACE_PAM_FILE"
+	else
+		insert_block "$FACE_PAM_FILE" || return 1
+		record_installed "$FACE_PAM_FILE"
+		printf '已启用 Gaze 人脸解锁入口（%s）。\n' "$(real_file "$FACE_PAM_FILE")"
+	fi
+
+	# Plasma starts the up-front slot next to Face, and only one can have the camera.
+	for slot in "$PAM_FILE" "$SMARTCARD_PAM_FILE"; do
+		unwire_lock_slot "$slot" || [ $? -eq "$NOTHING_TO_REMOVE" ] || return 1
+	done
+}
+
+enable_face() {
+	require_root enable-face || return 1
+
+	if smartcard_runs_up_front; then
+		printf '人脸解锁入口需要 Plasma 6.8 或更新版本，未进行任何更改。\n' >&2
+		return 1
+	fi
+	if ! pam_module_installed; then
+		printf '警告：尚未安装 pam_gaze.so；请安装 gaze-zh 软件包以使用人脸解锁。\n' >&2
+	fi
+
+	wire_face_method || return 1
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	: >"$(face_flag)" || return 1
+	rm -f "$(opt_out_flag)"
+
+	face_method_setting '请各用户分别启用此解锁方式，无需 sudo：' true
+	printf '\n然后锁定屏幕并选择人脸解锁。\n'
+}
+
 enable_lock() {
 	force=0
 	[ "${1:-}" = "--force" ] && force=1
@@ -539,6 +615,16 @@ enable_lock() {
 		printf 'KDE 锁屏的人脸解锁已关闭（您运行过 `gaze-kde-pam disable`）。\n'
 		printf '重新启用：sudo gaze-kde-pam enable --force\n'
 		return 0
+	fi
+	if [ "$force" -eq 0 ] && [ -f "$(face_flag)" ] && ! smartcard_runs_up_front; then
+		wire_face_method || return 1
+		if [ -f "$(login_flag)" ]; then
+			enable_login || true
+		fi
+		return 0
+	fi
+	if [ "$force" -eq 1 ]; then
+		leave_face_method || [ $? -eq "$NOTHING_TO_REMOVE" ] || return 1
 	fi
 	rm -f "$(opt_out_flag)"
 
@@ -592,6 +678,12 @@ disable_lock() {
 		1) failed=1 ;;
 		esac
 	done
+	unwired=0
+	leave_face_method || unwired=$?
+	case $unwired in
+	0) removed_any=1 ;;
+	1) failed=1 ;;
+	esac
 
 	[ "$failed" -eq 1 ] && return 1
 	if [ "$removed_any" -eq 0 ]; then
@@ -636,19 +728,22 @@ enable_login() {
 		return 1
 	fi
 
-	mkdir -p "$STATE_DIR" 2>/dev/null || true
-	: >"$(login_flag)" 2>/dev/null || true
-
 	login_failed=0
 	enable_login_face || login_failed=1
 
 	login_targets | {
 		targets_failed=0
 		while read -r service; do
-			ensure_local_copy "$service" || continue
+			ensure_local_copy "$service" || {
+				targets_failed=1
+				continue
+			}
 			effective=$(effective_file "$service")
 			if grep -qF "$BEGIN_MARKER" "$effective"; then
-				remove_block "$service" || exit 1
+				remove_block "$service" || {
+					targets_failed=1
+					continue
+				}
 			fi
 			if has_gaze "$effective"; then
 				printf '%s 已引用 Gaze。\n' "$effective"
@@ -667,8 +762,15 @@ enable_login() {
 
 	if [ "$login_failed" -eq 1 ]; then
 		printf '未能将 Gaze 添加到所有 KDE 登录认证栈；请查看上方提示。\n' >&2
+		# An earlier opt-in stays recorded so the next upgrade retries it.
+		if [ ! -f "$(login_flag)" ] && unwire_login; then
+			printf '人脸登录保持关闭。\n' >&2
+		fi
 		return 1
 	fi
+
+	mkdir -p "$STATE_DIR" 2>/dev/null || true
+	: >"$(login_flag)" 2>/dev/null || true
 
 	if slot_exists "$LOGIN_FACE_PAM_FILE"; then
 		cat <<'EOF'
@@ -692,15 +794,51 @@ EOF
 EOF
 }
 
+unwire_login() {
+	unwire_failed=0
+	for service in $LOGIN_PAM_FILES $LOGIN_FACE_PAM_FILE; do
+		[ -f "$service" ] || continue
+		unwire_slot "$service" 'KDE 登录界面的认证' || [ $? -eq "$NOTHING_TO_REMOVE" ] || unwire_failed=1
+	done
+	[ "$unwire_failed" -eq 0 ] && return 0
+	printf '未能从所有 KDE 登录认证栈移除 Gaze，因此人脸登录仍保持启用；请查看上方提示。\n' >&2
+	return 1
+}
+
 disable_login() {
 	require_root disable-login || return 1
 
 	rm -f "$(login_flag)"
+	unwire_login
+}
 
-	for service in $LOGIN_PAM_FILES $LOGIN_FACE_PAM_FILE; do
-		[ -f "$service" ] || continue
-		unwire_slot "$service" 'KDE 登录界面的认证' || true
+wiring_state() {
+	wiring=none
+	for service in "$@"; do
+		slot_exists "$service" || continue
+		effective=$(effective_file "$service")
+		if grep -qF "$BEGIN_MARKER" "$effective" 2>/dev/null; then
+			printf 'on\n'
+			return 0
+		elif has_gaze "$effective"; then
+			wiring=manual
+		elif [ "$wiring" = none ]; then
+			wiring=off
+		fi
 	done
+	printf '%s\n' "$wiring"
+}
+
+query() {
+	if smartcard_runs_up_front; then
+		lock_state=$(wiring_state "$PAM_FILE" "$SMARTCARD_PAM_FILE")
+	else
+		lock_state=$(wiring_state "$PAM_FILE" "$FACE_PAM_FILE")
+	fi
+	# `enable` creates the slot where a distribution ships none.
+	[ "$lock_state" != none ] || lock_state=off
+	printf 'lock-screen=%s\n' "$lock_state"
+	printf 'login=%s\n' "$(wiring_state "$LOGIN_FACE_PAM_FILE" $LOGIN_PAM_FILES)"
 }
 
 status() {
@@ -723,6 +861,14 @@ status() {
 		printf '警告：%s 已接入 Gaze，但此版本 Plasma 仅在选中该解锁方式后才会启动此服务。\n' \
 			"$(effective_file "$SMARTCARD_PAM_FILE")" >&2
 		printf '         运行 `sudo gaze-kde-pam enable`，将 Gaze 迁移到 %s。\n' "$PAM_FILE" >&2
+	fi
+	if ! smartcard_runs_up_front && has_gaze "$(effective_file "$FACE_PAM_FILE")"; then
+		printf '锁屏人脸解锁入口：已启用（%s）\n' "$(effective_file "$FACE_PAM_FILE")"
+		if has_gaze "$(effective_file "$PAM_FILE")"; then
+			printf '警告：%s 也已接入 Gaze；选择人脸解锁时，其中一个入口会因摄像头被占用而失败。\n' \
+				"$(effective_file "$PAM_FILE")" >&2
+			printf '         请运行 `sudo gaze-kde-pam enable-face`，只保留 %s。\n' "$FACE_PAM_FILE" >&2
+		fi
 	fi
 
 	if slot_exists "$LOGIN_FACE_PAM_FILE"; then
@@ -754,10 +900,12 @@ status() {
 
 case "${1:-}" in
 enable) enable_lock "${2:-}" ;;
+enable-face) enable_face ;;
 disable) disable_lock ;;
 enable-login) enable_login ;;
 disable-login) disable_login ;;
 status) status ;;
+query) query ;;
 -h | --help | help) usage ;;
 *)
 	usage >&2

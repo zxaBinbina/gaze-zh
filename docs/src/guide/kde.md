@@ -49,6 +49,13 @@ until you press **Unlock** and authorize with your administrator password. The
 **Gaze Settings** launcher in the application menu opens the same page in its own
 window.
 
+**Lock Screen and Login** on its settings page turns face authentication on and off for
+the lock screen and the [login greeter](#login-greeter), the same as
+[`gaze-kde-pam`](#managing-it-by-hand). A switch is greyed out if you added the
+`pam_gaze` line to that PAM service yourself. On Fedora, Debian, and openSUSE, Gaze also
+runs in the shared authentication stack, so with a switch off a face can still be checked
+after you submit the password field.
+
 The page manages the faces of the user running it. Only one app can use the
 camera at a time, so adding or testing a face fails while `gaze-gui` or another
 client is enrolling, and a login or `sudo` prompt cancels it.
@@ -124,98 +131,29 @@ On openSUSE and Gentoo the smartcard slot ships `pam_pkcs11 wait_for_card`, whic
 blocks with no timeout. Gaze runs above it, so face unlock is unaffected, but after
 a face non-match that module goes on holding the slot for the rest of the lock.
 
-### One attempt per lock
+### 人脸解锁入口 {#the-face-unlock-method}
 
-Before Plasma 6.8, the greeter gives a noninteractive slot a single
-authentication per lock: it deliberately ignores biometric failures and only
-re-arms everything when a *password* attempt fails. Plasma 6.8 also re-arms the
-slot every second while the lock screen UI is visible. Because the daemon stops
-looking a few seconds after it loses sight of a face, Gaze keeps retrying
-internally for its whole budget rather than giving up on the first empty frame.
-Waking the screen and looking up a moment later still unlocks.
+Plasma 6.8 及更新版本提供独立的人脸解锁入口 `kde-face`。Gaze 默认仍使用 `kde-fingerprint`，该入口无需点击，并保留密码框。若选择人脸解锁方式，密码框会隐藏，锁屏会记住上次选择的方式。
 
-From Plasma 6.8.4, the greeter also stops the slot when the UI fades back to the
-wallpaper, ten seconds after your last input. It starts the slot again on the next
-key press or mouse move. A scan cut off this way just ends, and `gazed` releases
-the camera.
+Plasma 6.8.4 以前存在关闭人脸解锁后锁屏崩溃的问题（[KDE 528042](https://bugs.kde.org/show_bug.cgi?id=528042)）；这些版本请先使用密码解锁一次，再关闭该方式。
 
-A slot that answers `PAM_AUTHINFO_UNAVAIL` is never called again for that lock,
-not even after a wrong password. So when Gaze gives up for a reason the next look
-could fix (too dark, no face, budget spent), it reports a plain failure in these
-slots and stays armed. Only an unreachable daemon or a refused camera retires the
-slot.
+切换到人脸解锁入口后，各用户分别启用该方式：
 
-### Status messages
+```bash
+sudo gaze-kde-pam enable-face
+kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face true
+```
 
-The lock screen has no handler at all for an *informational* message from a
-biometric slot, so anything you need to read ("Face not recognized", "Too dark for
-face authentication") is sent as an *error* message, which briefly replaces the
-slot's hint label. Gaze still sends one informational message when it starts
-looking, even though nothing displays it: that is what tells the greeter this
-unlock had a prompt, and without it a face match lands on an extra "Unlock" button
-instead of going straight to the desktop.
+然后锁定屏幕并选择人脸解锁。该选择在升级时保留。`enable-face` 同时从 `kde-fingerprint` 移除 Gaze，因为 Plasma 在选择人脸解锁时也会启动该入口，而两者无法同时使用摄像头。手动编写的 `kde-face` 文件会保留；不要复制以可选 `pam_permit.so` 结尾的认证栈，以免在人脸模块跳过时直接解锁。
 
-So nothing on screen says a scan is running; the camera LED is the only sign.
-Sending that first message as an error would not help: the hint would shake as if
-an attempt had failed, then return to its label while the camera is still looking.
-
-On Plasma 6.8.0 to 6.8.3 the hint label never appears at all
-([KDE bug 527171](https://bugs.kde.org/show_bug.cgi?id=527171)), so a failed scan
-shows nothing either. Face unlock itself still works. Plasma 6.8.4 brings the label
-back.
-
-### Only one Gaze per unlock
-
-On Fedora, Debian, and openSUSE, Gaze installs into the shared authentication
-stack (`password-auth` or `common-auth`) that `/etc/pam.d/kde` also includes. Once a
-biometric slot runs Gaze, the module stands down in the services that reach it
-that way, so a single lock screen does not run face authentication two or three times over
-and have those clients fight for one camera. `kde` yields to either slot, and
-`kde-smartcard` yields to `kde-fingerprint` if both somehow have a line. On
-Plasma 6.8 and later, `kde` does not yield to `kde-smartcard`, which no longer
-starts up front.
-
-Removing `gaze-kde` restores the previous behaviour automatically, because the
-module decides by reading the slot files at authentication time rather than from
-a build flag.
-
-### Account locking
-
-A `success=done` match ends the whole auth stack, so anything below Gaze in the
-slot is skipped, including checks that are meant to refuse you. Gaze therefore
-goes in **below** the stack's gates rather than at the top, and carries
-`pam_nologin` and `pam_faillock preauth` inside its own block for the distributions
-that keep those behind an `include` where inserting below them is not possible.
-A locked-out or `nologin`-blocked account cannot be unlocked by face.
-
-Where the slot can reach `pam_faillock authfail` (Fedora, through
-`substack fingerprint-auth`), Gaze fails the slot outright on a non-match instead
-of falling through to it, so looking away a few times cannot spend your login
-attempts and lock the account. Gaze never does this in a stack that also serves
-the password, where failing outright would deny a correct password whenever the
-daemon is down.
-
-Nor does it when a working fingerprint reader shares the slot, since failing
-outright would also stop the reader. There a face non-match falls through to the
-reader, and only the reader's own failure is counted, exactly as it would be
-without Gaze.
-
-::: warning An unrelated upstream bug can still lock you out
-On Plasma before 6.7 (and before the 6.5.x and 6.6.x backports), a *successful*
-biometric unlock made `pam_unix` in the password service report a failure, so
-unlocking repeatedly in quick succession could trip `pam_faillock` and lock the
-account. That was fixed in
-[kscreenlocker 29d01bf7](https://invent.kde.org/plasma/kscreenlocker/-/commit/29d01bf74958b96b41d1726b5ff6b133a7a0e402),
-and it applies to
-fingerprint readers exactly as much as to Gaze. `faillock --user "$USER"` shows
-what has been recorded, and `faillock --reset` clears it.
-:::
+NixOS 可使用 [`services.gaze.kde.faceMethod`](/guide/nixos#kde-plasma)。若需恢复默认入口，请运行 `sudo gaze-kde-pam enable --force`，并以各用户身份将上述 `Face` 设置改为 `false`。人脸解锁失败后仍可切换回密码；要求显式确认时，此入口无法传回响应，Gaze 会停止人脸认证并提示改用密码。
 
 ## require_confirmation_lock_screen
 
 With `require_confirmation_lock_screen = true`, Gaze returns `PAM_IGNORE` in the
 KDE biometric slots (`kde-fingerprint`, `kde-smartcard`) and at the Plasma Login
-Manager or SDDM greeter. These services cannot present a confirmation prompt,
+Manager or SDDM greeter. In `kde-face` it returns `PAM_AUTHINFO_UNAVAIL`, so the lock
+screen marks Face as not working. These services cannot present a confirmation prompt,
 so Gaze does not scan or silently unlock without the consent you requested.
 Use your password instead; `gaze doctor` reports this fallback when the toggle
 is enabled for a wired KDE service.
@@ -240,7 +178,7 @@ instructions tell you to press Enter on an empty field before you swipe. Neither
 method scans before you type, because neither one gets to decide when the greeter
 calls PAM.
 
-It is off by default. To turn it on:
+It is off by default. Turn it on from [System Settings](#system-settings), or run:
 
 ```bash
 sudo gaze-kde-pam enable-login
@@ -366,6 +304,7 @@ Use `gaze-kde-pam` to manage Gaze's KDE PAM integration:
 
 ```bash
 sudo gaze-kde-pam enable         # lock screen
+sudo gaze-kde-pam enable-face    # lock screen, as the Plasma 6.8 Face method
 sudo gaze-kde-pam disable
 sudo gaze-kde-pam enable-login   # login greeter (opt-in)
 sudo gaze-kde-pam disable-login

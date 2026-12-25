@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use console::Term;
-use dialoguer::{Confirm, Input, Select};
+use dialoguer::{Confirm, Input, Select, theme::Theme};
 use gaze_core::{config::Config, dbus::GazeProxy};
 use std::sync::{
     Arc,
@@ -50,19 +50,13 @@ pub async fn run(proxy: &GazeProxy<'_>) -> anyhow::Result<()> {
     let theme = crate::i18n::ChineseTheme::default();
     let user = crate::get_current_user();
     println!("Gaze 首次设置\n1. 检查摄像头  →  2. 录入  →  3. 测试  →  4. 检查桌面集成");
+    let mut delay_offered = false;
     loop {
         let (mut config, support) =
             gaze_core::dbus::load_config_with_keyring_from_daemon(proxy).await?;
-        let desktop = format!(
-            "{} {}",
-            std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
-            std::env::var("DESKTOP_SESSION").unwrap_or_default()
-        )
-        .to_ascii_lowercase();
-        if config.auth.start_delay_ms == 0
-            && (desktop.contains("kde")
-                || desktop.contains("plasma")
-                || desktop.contains("hyprland"))
+        let offer = !delay_offered && start_delay_helps(&config, &current_desktop());
+        delay_offered |= offer;
+        if offer
             && Confirm::with_theme(&theme)
                 .with_prompt("锁屏后等待 3 秒，留出离开摄像头的时间")
                 .default(true)
@@ -144,20 +138,91 @@ pub async fn run(proxy: &GazeProxy<'_>) -> anyhow::Result<()> {
             .interact_text()?;
         crate::handle_enroll(proxy, &user, name.trim(), 0, false, false).await?;
     }
-    crate::handle_test(proxy, &user, false, false, false).await?;
+    let recognized = test_recognition(proxy, &theme, &user).await?;
     println!("正在检查桌面集成…");
     let healthy = crate::doctor::run(&user, false, crate::doctor::Output::Human).await?;
-    if healthy {
-        println!("识别正常。锁屏前请阅读上方桌面集成说明；登录和密钥环解锁是独立的可选设置。");
-    } else {
-        anyhow::bail!("识别正常，但设置仍需处理。请解决上方检查发现的问题，再运行 gaze setup");
-    }
+    println!("{}", conclusion(recognized, healthy)?);
     Ok(())
+}
+
+fn current_desktop() -> String {
+    format!(
+        "{} {}",
+        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
+        std::env::var("DESKTOP_SESSION").unwrap_or_default()
+    )
+    .to_ascii_lowercase()
+}
+
+fn start_delay_helps(config: &Config, desktop: &str) -> bool {
+    config.auth.start_delay_ms == 0
+        && ["kde", "plasma", "hyprland"]
+            .iter()
+            .any(|name| desktop.contains(name))
+}
+
+async fn test_recognition(
+    proxy: &GazeProxy<'_>,
+    theme: &dyn Theme,
+    user: &str,
+) -> anyhow::Result<bool> {
+    loop {
+        match crate::handle_test(proxy, user, false, false, false).await {
+            Ok(crate::TestOutcome::Recognized) => return Ok(true),
+            Ok(crate::TestOutcome::Failed) => {}
+            Ok(crate::TestOutcome::Cancelled) => crate::print_error("已取消人脸测试"),
+            Err(error) => crate::print_error(&format!("{error:#}")),
+        }
+        let choice = Select::with_theme(theme)
+            .with_prompt("人脸测试未通过")
+            .items(["重试", "继续检查桌面集成"])
+            .default(0)
+            .interact_opt()?;
+        if choice != Some(0) {
+            return Ok(false);
+        }
+    }
+}
+
+fn conclusion(recognized: bool, healthy: bool) -> anyhow::Result<&'static str> {
+    match (recognized, healthy) {
+        (true, true) => {
+            Ok("识别正常。锁屏前请阅读上方桌面集成说明；登录和密钥环解锁是独立的可选设置。")
+        }
+        (true, false) => {
+            anyhow::bail!("识别正常，但设置仍需处理。请解决上方检查发现的问题，再运行 gaze setup")
+        }
+        (false, true) => anyhow::bail!(
+            "桌面集成已就绪，但人脸测试未通过。请运行 gaze test --verbose 查看详情，或运行 gaze refine-face PROFILE 补充采集样本"
+        ),
+        (false, false) => anyhow::bail!(
+            "人脸测试未通过，设置仍需处理。请解决上方检查发现的问题，再运行 gaze setup"
+        ),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_succeeds_only_when_the_face_test_and_every_check_pass() {
+        assert!(conclusion(true, true).is_ok());
+        for (recognized, healthy) in [(true, false), (false, true), (false, false)] {
+            let error = conclusion(recognized, healthy).unwrap_err().to_string();
+            assert_eq!(error.contains("识别正常"), recognized, "{error}");
+        }
+    }
+
+    #[test]
+    fn the_start_delay_is_offered_only_where_the_locker_scans_at_once() {
+        let mut config = Config::default();
+        assert!(start_delay_helps(&config, "kde plasma"));
+        assert!(start_delay_helps(&config, "hyprland "));
+        assert!(!start_delay_helps(&config, "gnome gnome"));
+        config.auth.start_delay_ms = 3000;
+        assert!(!start_delay_helps(&config, "kde plasma"));
+    }
 
     #[tokio::test]
     async fn camera_check_rejects_an_empty_configuration() {

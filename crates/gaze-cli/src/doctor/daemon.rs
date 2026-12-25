@@ -178,7 +178,10 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
                 report.error(
                     "DBus",
                     format!("无法连接系统总线：{err}"),
-                    "运行 `systemctl status dbus`，确认系统总线套接字存在。",
+                    format!(
+                        "请运行 `{}`，并确认系统总线套接字存在。",
+                        InitSystem::detect().status("dbus")
+                    ),
                 );
                 return None;
             }
@@ -186,7 +189,10 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
                 report.error(
                     "DBus",
                     "连接系统总线超时",
-                    "运行 `systemctl status dbus`，确认系统总线套接字存在。",
+                    format!(
+                        "请运行 `{}`，并确认系统总线套接字存在。",
+                        InitSystem::detect().status("dbus")
+                    ),
                 );
                 return None;
             }
@@ -235,7 +241,10 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
                     "com.gundulabs.Gaze 并非由 root 拥有：{}",
                     dbus_error_message(&err)
                 ),
-                "停止占用 com.gundulabs.Gaze 的进程，然后运行 `sudo systemctl restart gazed`。",
+                format!(
+                    "请停止占用 com.gundulabs.Gaze 的进程，再运行 `{}`。",
+                    InitSystem::detect().restart()
+                ),
             );
             return None;
         }
@@ -243,7 +252,7 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
             report.error(
                 "DBus",
                 "诊断连接过程中 gazed 离开了系统总线",
-                "运行 `journalctl -u gazed -n 100 --no-pager` 查看退出原因。",
+                format!("请运行 `{}` 查看退出原因。", InitSystem::detect().logs(100)),
             );
             return None;
         }
@@ -275,9 +284,9 @@ pub(super) async fn connect_daemon(report: &mut Report) -> Option<Daemon> {
         // The name was owned a moment ago, so losing it here means gazed exited mid-check.
         Ok(Err(err)) if dbus_is_not_activatable(&err) => {
             report.error(
-                "后台服务",
+                "Daemon",
                 "诊断查询时 gazed 离开了系统总线",
-                "运行 `journalctl -u gazed -n 100 --no-pager` 查看退出原因。",
+                format!("请运行 `{}` 查看退出原因。", InitSystem::detect().logs(100)),
             );
             None
         }
@@ -415,10 +424,10 @@ pub(super) async fn check_benchmark(report: &mut Report, proxy: &GazeProxy<'_>) 
         Ok(Ok(Some(results))) => {
             for result in results {
                 let component = match result.component.as_str() {
-                    "Face detector" => "人脸检测器",
-                    "Face detector (IR)" => "人脸检测器（红外）",
-                    "Face recognizer (RGB)" => "人脸识别器（RGB）",
-                    "Face recognizer (IR)" => "人脸识别器（红外）",
+                    "人脸检测器" => "人脸检测器",
+                    "人脸检测器（红外）" => "人脸检测器（红外）",
+                    "人脸识别器（RGB）" => "人脸识别器（RGB）",
+                    "人脸识别器（红外）" => "人脸识别器（红外）",
                     "Liveness (MiniFASNet)" => "活体检测（MiniFASNet）",
                     "Liveness (FLIR, IR)" => "活体检测（FLIR，红外）",
                     other => other,
@@ -456,7 +465,7 @@ pub(super) async fn check_benchmark(report: &mut Report, proxy: &GazeProxy<'_>) 
         Ok(Ok(None)) => report.warning(
             "Benchmark",
             "当前后台服务返回的性能数据格式不受此版本支持",
-            "运行 `sudo systemctl restart gazed` 重启服务。",
+            format!("请使用 `{}` 重启。", InitSystem::detect().restart()),
         ),
         Ok(Err(err)) => report.warning(
             "性能测试",

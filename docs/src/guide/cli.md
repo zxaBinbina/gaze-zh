@@ -154,3 +154,9 @@ gaze completions bash
 ```
 
 支持 bash、zsh、fish、elvish、powershell。命令与选项标识保持兼容，不随汉化改变。
+
+## 中文版 0.7.0
+
+`gaze config set` 支持以负号开头的数值，并按配置项校验。`auth.start_delay_ms` 和 `auth.resume_grace_ms` 最大为 10000 毫秒；旧配置中的超出值在加载时会被限制到上限。预设安全级别会显示实际生效的值，手动设置的自定义值在切换到 `security.level = "custom"` 后生效。
+
+`gaze setup` 在人脸测试未通过时可重试或继续检查桌面集成，最终结果会分别报告识别和集成状态。向 `head` 等提前关闭读取的程序输出时，CLI 会正常处理管道关闭。中文表格仍按终端显示宽度对齐。

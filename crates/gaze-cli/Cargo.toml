@@ -5,7 +5,7 @@
 name = "gaze-cli"
 version.workspace = true
 edition.workspace = true
-description = "Command-line facial authentication client for Gaze"
+description = "CLI for Gaze"
 categories.workspace = true
 homepage.workspace = true
 keywords.workspace = true
@@ -19,7 +19,6 @@ name = "gaze"
 path = "src/main.rs"
 
 [dependencies]
-gaze-security.workspace = true
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive"] }
 clap_complete = { workspace = true, features = ["unstable-dynamic"] }
@@ -28,16 +27,17 @@ crossterm.workspace = true
 dialoguer.workspace = true
 futures.workspace = true
 gaze-core.workspace = true
+gaze-security.workspace = true
 gaze-vision.workspace = true
 libc.workspace = true
 nix = { workspace = true, features = ["user"] }
 ratatui.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["full"] }
 toml_edit = { workspace = true, features = ["serde"] }
 which.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
-tempfile = "=3.27.0"
+tempfile.workspace = true

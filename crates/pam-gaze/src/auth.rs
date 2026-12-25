@@ -48,8 +48,11 @@ where
 
 // A typo such as `retyr` would otherwise run a different mode with nothing to explain why.
 fn log_unknown_option(arg: &str) {
-    let Ok(message) = CString::new(format!("pam_gaze：忽略未知模块选项“{arg}”"))
-    else {
+    log_warning(format!("pam_gaze：忽略未知模块选项“{arg}”"));
+}
+
+fn log_warning(message: String) {
+    let Ok(message) = CString::new(message) else {
         return;
     };
     unsafe {
@@ -92,7 +95,63 @@ unsafe fn confirm_via_polkit_dialog(pamh: PamHandle, is_internal: bool) -> c_int
     unsafe { confirm_graphical_polkit(pamh, &state, prompt_thread, is_internal) }
 }
 
+/// Bounds every daemon round trip before the scan, which has its own budget.
+const DAEMON_SETUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct FaceSession {
+    config: gaze_core::config::Config,
+    proxy: GazeProxy<'static>,
+    is_internal: bool,
+    /// The keyring was opened by the login that started this session.
+    unlocks_open_session: bool,
+}
+
+async fn open_face_session(username: &str, service: Option<&str>) -> Result<FaceSession, c_int> {
+    within_setup_timeout(async {
+        let (config, proxy) = setup_auth_env().await.ok_or(PAM_AUTHINFO_UNAVAIL)?;
+        if confirmation_requires_fallback(Some(&config.auth), service) {
+            return Err(PAM_IGNORE);
+        }
+
+        match enrollment_disposition(has_enrolled_faces_on(&proxy, username).await) {
+            EnrollmentDisposition::Ignore => return Err(PAM_IGNORE),
+            EnrollmentDisposition::Unavailable => return Err(PAM_AUTHINFO_UNAVAIL),
+            EnrollmentDisposition::Continue => {}
+        }
+
+        let pam_internal = gaze_core::dbus::get_pam_internal(&proxy).await;
+        let is_internal = service.is_some_and(|s| is_service_internal(s, &pam_internal));
+        let unlocks_open_session = keyring_backend(service, &config).is_some()
+            && user_session_is_active(proxy.inner().connection(), username).await;
+        Ok(FaceSession {
+            config,
+            proxy,
+            is_internal,
+            unlocks_open_session,
+        })
+    })
+    .await
+}
+
+async fn within_setup_timeout<T>(
+    setup: impl std::future::Future<Output = Result<T, c_int>>,
+) -> Result<T, c_int> {
+    timeout(DAEMON_SETUP_TIMEOUT, setup)
+        .await
+        .unwrap_or_else(|_| {
+            log_warning(format!(
+                "pam_gaze：gazed 在 {} 秒内未响应，已跳过人脸认证",
+                DAEMON_SETUP_TIMEOUT.as_secs()
+            ));
+            Err(PAM_AUTHINFO_UNAVAIL)
+        })
+}
+
 const RETRY_BACKOFF: Duration = Duration::from_millis(500);
+
+/// Longer than the two seconds KScreenLocker counts as a quick failure, and short enough that
+/// the reason is on screen before its UI fades and cancels the scan.
+const DARK_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
@@ -105,13 +164,38 @@ enum Verdict {
 
 type Attempt<E> = Result<(AuthOutcome, Option<gaze_core::dbus::CaptureStatus>), E>;
 
-/// A dark frame is likely to remain dark; an empty frame may be only a brief delay. An idle
-/// camera means the daemon refused outright (duress lock, lid closed, no usable templates).
-fn worth_another_look(status: Option<gaze_core::dbus::CaptureStatus>) -> bool {
-    !matches!(
-        status,
-        Some(gaze_core::dbus::CaptureStatus::TooDark | gaze_core::dbus::CaptureStatus::Unused)
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GiveUpRetry {
+    Never,
+    UnlessDark,
+    BrieflyDark,
+}
+
+impl GiveUpRetry {
+    fn for_service(service: Option<&str>) -> Self {
+        if service_restarts_at_once(service) {
+            Self::BrieflyDark
+        } else if service_retries_transient_give_up(service) {
+            Self::UnlessDark
+        } else {
+            Self::Never
+        }
+    }
+
+    /// A dark frame is likely to remain dark; an empty frame may be only a brief delay. An idle
+    /// camera means the daemon refused outright (duress lock, lid closed, no usable templates).
+    fn worth_another_look(
+        self,
+        status: Option<gaze_core::dbus::CaptureStatus>,
+        waited: Duration,
+    ) -> bool {
+        use gaze_core::dbus::CaptureStatus;
+        match status {
+            Some(CaptureStatus::Unused) => false,
+            Some(CaptureStatus::TooDark) => self == Self::BrieflyDark && waited < DARK_WAIT,
+            _ => self != Self::Never,
+        }
+    }
 }
 
 async fn verify_within(
@@ -121,7 +205,7 @@ async fn verify_within(
     budget: Duration,
     require_keyring: bool,
 ) -> Verdict {
-    let verdict = verify_until(budget, service_retries_transient_give_up(service), || {
+    let verdict = verify_until(budget, GiveUpRetry::for_service(service), || {
         authenticate_biometric_with_status_on(proxy, username, service, require_keyring)
     })
     .await;
@@ -129,17 +213,18 @@ async fn verify_within(
     // Running out of budget drops the attempt mid-flight, and its release guard would spawn
     // onto a runtime this call is about to drop. Give the daemon its camera back explicitly.
     if !matches!(verdict, Verdict::Reached(AuthOutcome::Match, _)) {
-        let _ = proxy.release().await;
+        release_claim(proxy).await;
     }
     verdict
 }
 
-async fn verify_until<F, Fut, E>(budget: Duration, retry: bool, mut attempt: F) -> Verdict
+async fn verify_until<F, Fut, E>(budget: Duration, retry: GiveUpRetry, mut attempt: F) -> Verdict
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Attempt<E>>,
 {
-    let deadline = tokio::time::Instant::now() + budget;
+    let started = tokio::time::Instant::now();
+    let deadline = started + budget;
     let left = |deadline: tokio::time::Instant| {
         deadline.saturating_duration_since(tokio::time::Instant::now())
     };
@@ -157,7 +242,9 @@ where
         }
 
         match timeout(remaining, attempt()).await {
-            Ok(Ok((AuthOutcome::Unavailable, status))) if retry && worth_another_look(status) => {
+            Ok(Ok((AuthOutcome::Unavailable, status)))
+                if retry.worth_another_look(status, started.elapsed()) =>
+            {
                 given_up = Some(status);
                 // Saturating: underflow would panic across the PAM FFI boundary.
                 tokio::time::sleep(RETRY_BACKOFF.min(left(deadline))).await;
@@ -169,9 +256,30 @@ where
     }
 }
 
+fn failure_message(verdict: &Verdict, is_internal: bool) -> Option<&'static str> {
+    let (internal, text) = match verdict {
+        Verdict::Reached(AuthOutcome::Match, _) => return None,
+        Verdict::Reached(AuthOutcome::NoMatch, _) => {
+            (GAZE_MSG_FACE_NOT_RECOGNIZED, FACE_NOT_RECOGNIZED)
+        }
+        Verdict::Reached(AuthOutcome::Unavailable, status) => {
+            (internal_give_up_message(*status), give_up_message(*status))
+        }
+        Verdict::Reached(AuthOutcome::PasswordRequired, _) => {
+            return Some(password_required_message(is_internal));
+        }
+        Verdict::Exhausted => (GAZE_MSG_FACE_TIMED_OUT, FACE_TIMED_OUT),
+        Verdict::Reached(AuthOutcome::DaemonLost, _) | Verdict::Failed => {
+            (GAZE_MSG_FACE_UNAVAILABLE, FACE_UNAVAILABLE)
+        }
+    };
+    Some(if is_internal { internal } else { text })
+}
+
 fn give_up_code(service: Option<&str>, verdict: &Verdict) -> c_int {
     let may_clear = match verdict {
-        Verdict::Exhausted => true,
+        // gazed is restarted after a crash, so the next scan may find it again.
+        Verdict::Exhausted | Verdict::Reached(AuthOutcome::DaemonLost, _) => true,
         Verdict::Reached(AuthOutcome::Unavailable, status) => {
             *status != Some(gaze_core::dbus::CaptureStatus::Unused)
         }
@@ -223,21 +331,12 @@ unsafe fn do_authenticate_sequential(pamh: PamHandle, flags: c_int, options: Pam
     let is_polkit = matches!(service, Some(ref s) if s == "polkit-1");
 
     let matched = rt.block_on(async {
-        let (config, proxy) = setup_auth_env().await.ok_or(PAM_AUTHINFO_UNAVAIL)?;
-        if confirmation_requires_fallback(Some(&config.auth), service.as_deref()) {
-            return Err(PAM_IGNORE);
-        }
-
-        match enrollment_disposition(has_enrolled_faces_on(&proxy, &username).await) {
-            EnrollmentDisposition::Ignore => return Err(PAM_IGNORE),
-            EnrollmentDisposition::Unavailable => return Err(PAM_AUTHINFO_UNAVAIL),
-            EnrollmentDisposition::Continue => {}
-        }
-
-        let pam_internal = gaze_core::dbus::get_pam_internal(&proxy).await;
-        let is_internal = service
-            .as_deref()
-            .is_some_and(|s| is_service_internal(s, &pam_internal));
+        let FaceSession {
+            config,
+            proxy,
+            is_internal,
+            unlocks_open_session,
+        } = open_face_session(&username, service.as_deref()).await?;
 
         let prompt = if is_internal {
             if is_polkit && !is_retry {
@@ -258,10 +357,6 @@ unsafe fn do_authenticate_sequential(pamh: PamHandle, flags: c_int, options: Pam
 
         let budget = camera_auth_timeout(&config.auth, &config.cameras, service.as_deref());
 
-        let tell = |text: &str| {
-            unsafe { report_outcome(pamh, service.as_deref(), silent, text, is_internal) };
-        };
-
         let require_keyring = keyring_backend(service.as_deref(), &config).is_some();
         let verdict = verify_within(
             &proxy,
@@ -274,48 +369,16 @@ unsafe fn do_authenticate_sequential(pamh: PamHandle, flags: c_int, options: Pam
         if let Some(handoff) = sequential_handoff(&verdict) {
             unsafe { record_first_pass_verdict(pamh, handoff) };
         }
-        let give_up = give_up_code(service.as_deref(), &verdict);
-        match verdict {
-            Verdict::Reached(AuthOutcome::Match, _) => Ok((config, is_internal, prompt_line)),
-            Verdict::Reached(AuthOutcome::NoMatch, _) => {
-                tell(if is_internal {
-                    GAZE_MSG_FACE_NOT_RECOGNIZED
-                } else {
-                    FACE_NOT_RECOGNIZED
-                });
-                Err(PAM_AUTH_ERR)
-            }
-            Verdict::Reached(AuthOutcome::Unavailable, status) => {
-                tell(if is_internal {
-                    internal_give_up_message(status)
-                } else {
-                    give_up_message(status)
-                });
-                Err(give_up)
-            }
-            Verdict::Reached(AuthOutcome::PasswordRequired, _) => {
-                tell(password_required_message(is_internal));
-                Err(give_up)
-            }
-            Verdict::Exhausted => {
-                tell(if is_internal {
-                    GAZE_MSG_FACE_TIMED_OUT
-                } else {
-                    FACE_TIMED_OUT
-                });
-                Err(give_up)
-            }
-            Verdict::Failed => {
-                tell(if is_internal {
-                    GAZE_MSG_FACE_UNAVAILABLE
-                } else {
-                    FACE_UNAVAILABLE
-                });
-                Err(give_up)
-            }
-        }
+        let Some(message) = failure_message(&verdict, is_internal) else {
+            return Ok((config, is_internal, unlocks_open_session, prompt_line));
+        };
+        unsafe { report_outcome(pamh, service.as_deref(), silent, message, is_internal) };
+        Err(match verdict {
+            Verdict::Reached(AuthOutcome::NoMatch, _) => PAM_AUTH_ERR,
+            _ => give_up_code(service.as_deref(), &verdict),
+        })
     });
-    let (loaded_config, is_internal, prompt_line) = match matched {
+    let (loaded_config, is_internal, unlocks_open_session, prompt_line) = match matched {
         Ok(session) => session,
         Err(code) => return code,
     };
@@ -342,12 +405,14 @@ unsafe fn do_authenticate_sequential(pamh: PamHandle, flags: c_int, options: Pam
             &username,
             silent,
             is_internal,
+            unlocks_open_session,
         )
     }
 }
 
 /// Release the keyring credential after a face login, and keep pam_kwallet5 from prompting a
 /// second time when there is none. Every mode needs this, or the greeter asks again.
+#[allow(clippy::too_many_arguments)]
 unsafe fn finish_face_login(
     pamh: PamHandle,
     authenticated: c_int,
@@ -356,17 +421,28 @@ unsafe fn finish_face_login(
     username: &str,
     silent: bool,
     is_internal: bool,
+    unlocks_open_session: bool,
 ) -> c_int {
-    let result = finish_keyring(authenticated, service, config, || unsafe {
-        supply_keyring_token(pamh, username, keyring_backend(service, config).unwrap())
-    });
+    let result = finish_keyring(
+        authenticated,
+        service,
+        config,
+        unlocks_open_session,
+        || unsafe {
+            supply_keyring_token(pamh, username, keyring_backend(service, config).unwrap())
+        },
+    );
     if authenticated == PAM_SUCCESS && result == PAM_AUTHINFO_UNAVAIL {
         unsafe {
             report_outcome(
                 pamh,
                 service,
                 silent,
-                "钥匙环解锁不可用。请输入密码。",
+                if is_internal {
+                    GAZE_MSG_KEYRING_UNAVAILABLE
+                } else {
+                    KEYRING_UNAVAILABLE
+                },
                 is_internal,
             )
         };
@@ -411,6 +487,7 @@ fn finish_keyring<F>(
     authenticated: c_int,
     service: Option<&str>,
     config: &gaze_core::config::Config,
+    unlocks_open_session: bool,
     supply: F,
 ) -> c_int
 where
@@ -420,7 +497,11 @@ where
         return authenticated;
     }
     if config.storage.validate_keyring(&config.liveness).is_err() || supply().is_err() {
-        return PAM_AUTHINFO_UNAVAIL;
+        return if unlocks_open_session {
+            PAM_SUCCESS
+        } else {
+            PAM_AUTHINFO_UNAVAIL
+        };
     }
     PAM_SUCCESS
 }
@@ -778,22 +859,15 @@ unsafe fn do_authenticate_simultaneous(
         Err(code) => return code,
     };
 
-    let Some((config, proxy)) = rt.block_on(setup_auth_env()) else {
-        return PAM_AUTHINFO_UNAVAIL;
+    let FaceSession {
+        config,
+        proxy,
+        is_internal,
+        unlocks_open_session,
+    } = match rt.block_on(open_face_session(&username, service.as_deref())) {
+        Ok(session) => session,
+        Err(code) => return code,
     };
-    if confirmation_requires_fallback(Some(&config.auth), service.as_deref()) {
-        return PAM_IGNORE;
-    }
-    match enrollment_disposition(rt.block_on(has_enrolled_faces_on(&proxy, &username))) {
-        EnrollmentDisposition::Ignore => return PAM_IGNORE,
-        EnrollmentDisposition::Unavailable => return PAM_AUTHINFO_UNAVAIL,
-        EnrollmentDisposition::Continue => {}
-    }
-
-    let pam_internal = rt.block_on(gaze_core::dbus::get_pam_internal(&proxy));
-    let is_internal = service
-        .as_deref()
-        .is_some_and(|s| is_service_internal(s, &pam_internal));
 
     let require_confirmation = confirmation_required(Some(&config.auth), service.as_deref());
     let auth = config.auth.clone();
@@ -807,6 +881,7 @@ unsafe fn do_authenticate_simultaneous(
             &username,
             silent,
             is_internal,
+            unlocks_open_session,
         )
     };
 
@@ -835,15 +910,18 @@ unsafe fn do_authenticate_simultaneous(
 
     if !concurrent {
         drop(signals_to_prompt);
-        let bio = rt.block_on(authenticate_biometric_with_timeout(
+        let verdict = rt.block_on(verify_within(
             &proxy,
             &username,
             service.as_deref(),
             camera_auth_timeout(&auth, &config.cameras, service.as_deref()),
             require_keyring,
         ));
-        if bio != Some(AuthOutcome::Match) {
-            unsafe { record_first_pass_verdict(pamh, first_pass_verdict(bio)) };
+        if let Some(handoff) = sequential_handoff(&verdict) {
+            unsafe { record_first_pass_verdict(pamh, handoff) };
+        }
+        if let Some(message) = failure_message(&verdict, is_internal) {
+            unsafe { report_outcome(pamh, service.as_deref(), silent, message, is_internal) };
             return PAM_AUTHINFO_UNAVAIL;
         }
         if require_confirmation {
@@ -891,7 +969,7 @@ unsafe fn do_authenticate_simultaneous(
     match select_res {
         SelectorResult::Password => {
             // The cancelled verifier's drop guard needs the runtime to run its release task.
-            let _ = rt.block_on(async { timeout(PROMPT_RETIRE_TIMEOUT, proxy.release()).await });
+            rt.block_on(release_claim(&proxy));
             unsafe { record_first_pass_verdict(pamh, FirstPassVerdict::Preempted) };
             let fallback = unsafe { wait_for_password_and_fallback(pamh, &state) };
             let _ = prompt_thread.join();
@@ -950,6 +1028,19 @@ unsafe fn do_authenticate_simultaneous(
 }
 
 pub unsafe fn do_authenticate(pamh: PamHandle, flags: c_int, options: PamOptions) -> c_int {
+    let result = unsafe { authenticate_in_scope(pamh, flags, options) };
+    settled_code(unsafe { get_pam_service(pamh) }.as_deref(), result)
+}
+
+fn settled_code(service: Option<&str>, result: c_int) -> c_int {
+    if result == PAM_IGNORE && service_must_not_ignore(service) {
+        PAM_AUTHINFO_UNAVAIL
+    } else {
+        result
+    }
+}
+
+unsafe fn authenticate_in_scope(pamh: PamHandle, flags: c_int, options: PamOptions) -> c_int {
     let service = unsafe { get_pam_service(pamh) };
     if face_auth_out_of_scope(
         service.as_deref(),
@@ -978,12 +1069,13 @@ pub unsafe fn do_authenticate(pamh: PamHandle, flags: c_int, options: PamOptions
         return PAM_IGNORE;
     }
     // Retry entries keep their own first-pass logic and are meant to scan again.
-    let rescan = options.mode != PamMode::Retry;
-    if rescan && unsafe { scanned_in_this_pass(pamh) } {
+    let once_per_pass =
+        options.mode != PamMode::Retry && !service_restarts_at_once(service.as_deref());
+    if once_per_pass && unsafe { scanned_in_this_pass(pamh) } {
         return PAM_IGNORE;
     }
     let result = unsafe { authenticate_face(pamh, flags, options) };
-    if rescan && result != PAM_SUCCESS && result != PAM_IGNORE {
+    if once_per_pass && result != PAM_SUCCESS && result != PAM_IGNORE {
         unsafe { record_scan_finished(pamh) };
     }
     unsafe { track_duress_clear(pamh, result) };
@@ -1041,10 +1133,35 @@ mod tests {
     #[test]
     fn a_refusal_or_a_dark_frame_is_not_retried() {
         use gaze_core::dbus::CaptureStatus;
-        assert!(worth_another_look(Some(CaptureStatus::NoFace)));
-        assert!(worth_another_look(None));
-        assert!(!worth_another_look(Some(CaptureStatus::TooDark)));
-        assert!(!worth_another_look(Some(CaptureStatus::Unused)));
+        let slot = GiveUpRetry::for_service(Some(KDE_FINGERPRINT_PAM_SERVICE));
+        assert!(slot.worth_another_look(Some(CaptureStatus::NoFace), Duration::ZERO));
+        assert!(slot.worth_another_look(None, Duration::ZERO));
+        assert!(!slot.worth_another_look(Some(CaptureStatus::TooDark), Duration::ZERO));
+        assert!(!slot.worth_another_look(Some(CaptureStatus::Unused), Duration::ZERO));
+        assert!(!GiveUpRetry::for_service(Some("sudo")).worth_another_look(None, Duration::ZERO));
+    }
+
+    #[test]
+    fn the_kde_face_method_never_ignores_since_its_stack_could_unlock() {
+        assert_eq!(
+            settled_code(Some(KDE_FACE_PAM_SERVICE), PAM_IGNORE),
+            PAM_AUTHINFO_UNAVAIL
+        );
+        for code in [PAM_SUCCESS, PAM_AUTH_ERR, PAM_AUTHINFO_UNAVAIL] {
+            assert_eq!(settled_code(Some(KDE_FACE_PAM_SERVICE), code), code);
+        }
+        for service in [Some(KDE_FINGERPRINT_PAM_SERVICE), Some("sudo"), None] {
+            assert_eq!(settled_code(service, PAM_IGNORE), PAM_IGNORE, "{service:?}");
+        }
+    }
+
+    #[test]
+    fn the_kde_face_method_waits_out_darkness_but_not_a_refusal() {
+        use gaze_core::dbus::CaptureStatus;
+        let method = GiveUpRetry::for_service(Some(KDE_FACE_PAM_SERVICE));
+        assert!(method.worth_another_look(Some(CaptureStatus::TooDark), Duration::ZERO));
+        assert!(method.worth_another_look(Some(CaptureStatus::NoFace), Duration::ZERO));
+        assert!(!method.worth_another_look(Some(CaptureStatus::Unused), Duration::ZERO));
     }
 
     #[test]
@@ -1068,11 +1185,84 @@ mod tests {
                     failure,
                     Some(FACE_PAM_SERVICE),
                     &keyring_config(),
+                    false,
                     || panic!("must not release")
                 ),
                 failure
             );
         }
+    }
+
+    #[test]
+    fn a_missing_credential_blocks_a_login_but_not_an_open_session() {
+        for (service, wallet) in [(FACE_PAM_SERVICE, false), ("plasmalogin", true)] {
+            let mut config = keyring_config();
+            config.storage.unlock_gnome_keyring = !wallet;
+            config.storage.unlock_kwallet = wallet;
+            let finish = |authenticated, open_session| {
+                finish_keyring(authenticated, Some(service), &config, open_session, || {
+                    Err(())
+                })
+            };
+            assert_eq!(finish(PAM_SUCCESS, false), PAM_AUTHINFO_UNAVAIL);
+            assert_eq!(finish(PAM_SUCCESS, true), PAM_SUCCESS);
+            for failure in [PAM_AUTH_ERR, PAM_AUTHINFO_UNAVAIL, PAM_IGNORE] {
+                assert_eq!(finish(failure, true), failure);
+            }
+        }
+    }
+
+    #[test]
+    fn every_scan_that_does_not_match_has_a_message() {
+        assert_eq!(
+            failure_message(&Verdict::Reached(AuthOutcome::Match, None), false),
+            None
+        );
+        for (verdict, text, internal) in [
+            (
+                Verdict::Reached(AuthOutcome::NoMatch, Some(CaptureStatus::Usable)),
+                FACE_NOT_RECOGNIZED,
+                GAZE_MSG_FACE_NOT_RECOGNIZED,
+            ),
+            (
+                Verdict::Reached(AuthOutcome::Unavailable, Some(CaptureStatus::TooDark)),
+                FACE_TOO_DARK,
+                GAZE_MSG_FACE_TOO_DARK,
+            ),
+            (
+                Verdict::Reached(AuthOutcome::DaemonLost, Some(CaptureStatus::Ready)),
+                FACE_UNAVAILABLE,
+                GAZE_MSG_FACE_UNAVAILABLE,
+            ),
+            (Verdict::Failed, FACE_UNAVAILABLE, GAZE_MSG_FACE_UNAVAILABLE),
+            (Verdict::Exhausted, FACE_TIMED_OUT, GAZE_MSG_FACE_TIMED_OUT),
+        ] {
+            assert_eq!(failure_message(&verdict, false), Some(text));
+            assert_eq!(failure_message(&verdict, true), Some(internal));
+        }
+    }
+
+    #[test]
+    fn the_omarchy_timeout_outlasts_the_longest_scan() {
+        let service = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../integrations/omarchy/Service.qml"
+        ))
+        .unwrap();
+        let limit: u64 = service
+            .split("id: faceTimeoutTimer")
+            .nth(1)
+            .and_then(|timer| timer.split("interval:").nth(1))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        let longest = DAEMON_SETUP_TIMEOUT
+            + Duration::from_secs(CAMERA_AUTH_TIMEOUT_SECS)
+            + Duration::from_millis(gaze_core::config::MAX_AUTH_DELAY_MS)
+            + gaze_core::config::CAMERA_FALLBACK_BUDGET
+                * gaze_core::config::MAX_CAMERA_FALLBACKS as u32;
+        assert!(Duration::from_millis(limit) > longest);
     }
 
     #[test]
@@ -1082,6 +1272,7 @@ mod tests {
                 PAM_SUCCESS,
                 Some(FACE_PAM_SERVICE),
                 &Default::default(),
+                false,
                 || panic!("disabled")
             ),
             PAM_SUCCESS
@@ -1095,7 +1286,7 @@ mod tests {
             Some("greetd-greeter"),
         ] {
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, service, &keyring_config(), || panic!(
+                finish_keyring(PAM_SUCCESS, service, &keyring_config(), false, || panic!(
                     "not a keyring login"
                 )),
                 PAM_SUCCESS
@@ -1103,11 +1294,19 @@ mod tests {
         }
         for service in [FACE_PAM_SERVICE, GREETD_PAM_SERVICE] {
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, Some(service), &keyring_config(), || Ok(())),
+                finish_keyring(PAM_SUCCESS, Some(service), &keyring_config(), false, || Ok(
+                    ()
+                )),
                 PAM_SUCCESS
             );
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, Some(service), &keyring_config(), || Err(())),
+                finish_keyring(
+                    PAM_SUCCESS,
+                    Some(service),
+                    &keyring_config(),
+                    false,
+                    || Err(())
+                ),
                 PAM_AUTHINFO_UNAVAIL
             );
         }
@@ -1126,23 +1325,23 @@ mod tests {
                 PAM_SERVICE_ERR,
             ] {
                 assert_eq!(
-                    finish_keyring(failure, Some(service), &config, || panic!(
+                    finish_keyring(failure, Some(service), &config, false, || panic!(
                         "failed authentication"
                     )),
                     failure
                 );
             }
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, Some(service), &config, || Ok(())),
+                finish_keyring(PAM_SUCCESS, Some(service), &config, false, || Ok(())),
                 PAM_SUCCESS
             );
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, Some(service), &config, || Err(())),
+                finish_keyring(PAM_SUCCESS, Some(service), &config, false, || Err(())),
                 PAM_AUTHINFO_UNAVAIL
             );
             config.liveness.enabled = false;
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, Some(service), &config, || panic!(
+                finish_keyring(PAM_SUCCESS, Some(service), &config, false, || panic!(
                     "no liveness"
                 )),
                 PAM_AUTHINFO_UNAVAIL
@@ -1150,7 +1349,9 @@ mod tests {
             config.liveness.enabled = true;
             config.storage.encrypt_templates = false;
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, Some(service), &config, || panic!("no TPM")),
+                finish_keyring(PAM_SUCCESS, Some(service), &config, false, || panic!(
+                    "no TPM"
+                )),
                 PAM_AUTHINFO_UNAVAIL
             );
             config.storage.encrypt_templates = true;
@@ -1167,13 +1368,17 @@ mod tests {
             Some("login"),
         ] {
             assert_eq!(
-                finish_keyring(PAM_SUCCESS, service, &config, || panic!("not a KDE login")),
+                finish_keyring(PAM_SUCCESS, service, &config, false, || panic!(
+                    "not a KDE login"
+                )),
                 PAM_SUCCESS
             );
         }
         config.storage.unlock_kwallet = false;
         assert_eq!(
-            finish_keyring(PAM_SUCCESS, Some("sddm"), &config, || panic!("disabled")),
+            finish_keyring(PAM_SUCCESS, Some("sddm"), &config, false, || panic!(
+                "disabled"
+            )),
             PAM_SUCCESS
         );
         assert!(parse_pam_options(["kde-login"]).kde_login);
@@ -1194,17 +1399,25 @@ mod tests {
         let mut config = keyring_config();
         config.storage.encrypt_templates = false;
         assert_eq!(
-            finish_keyring(PAM_SUCCESS, Some(FACE_PAM_SERVICE), &config, || panic!(
-                "no TPM"
-            )),
+            finish_keyring(
+                PAM_SUCCESS,
+                Some(FACE_PAM_SERVICE),
+                &config,
+                false,
+                || panic!("no TPM")
+            ),
             PAM_AUTHINFO_UNAVAIL
         );
         config.storage.encrypt_templates = true;
         config.liveness.enabled = false;
         assert_eq!(
-            finish_keyring(PAM_SUCCESS, Some(FACE_PAM_SERVICE), &config, || panic!(
-                "no liveness"
-            )),
+            finish_keyring(
+                PAM_SUCCESS,
+                Some(FACE_PAM_SERVICE),
+                &config,
+                false,
+                || panic!("no liveness")
+            ),
             PAM_AUTHINFO_UNAVAIL
         );
     }
@@ -1217,6 +1430,7 @@ mod tests {
                 PAM_SUCCESS,
                 Some(FACE_PAM_SERVICE),
                 &keyring_config(),
+                false,
                 || {
                     supplied.set(supplied.get() + 1);
                     Ok(())
@@ -1230,6 +1444,7 @@ mod tests {
                 PAM_SUCCESS,
                 Some(FACE_PAM_SERVICE),
                 &keyring_config(),
+                false,
                 || Err(())
             ),
             PAM_AUTHINFO_UNAVAIL
@@ -1315,6 +1530,7 @@ mod tests {
     #[test]
     fn kde_lock_slots_fail_a_give_up_the_next_look_could_clear() {
         let clearable = [
+            Verdict::Reached(AuthOutcome::DaemonLost, Some(CaptureStatus::Ready)),
             Verdict::Exhausted,
             Verdict::Reached(AuthOutcome::Unavailable, None),
             Verdict::Reached(AuthOutcome::Unavailable, Some(CaptureStatus::NoFace)),
@@ -1325,7 +1541,11 @@ mod tests {
             Verdict::Failed,
             Verdict::Reached(AuthOutcome::Unavailable, Some(CaptureStatus::Unused)),
         ];
-        for slot in [KDE_FACE_PAM_SERVICE, KDE_SMARTCARD_PAM_SERVICE] {
+        for slot in [
+            KDE_FINGERPRINT_PAM_SERVICE,
+            KDE_SMARTCARD_PAM_SERVICE,
+            KDE_FACE_PAM_SERVICE,
+        ] {
             for verdict in &clearable {
                 assert_eq!(
                     give_up_code(Some(slot), verdict),
@@ -1456,7 +1676,7 @@ mod tests {
     async fn a_refused_prompt_is_final_even_where_retrying_is_enabled() {
         let verdict = verify_until(
             Duration::from_secs(12),
-            true,
+            GiveUpRetry::UnlessDark,
             scripted(vec![
                 Ok((AuthOutcome::PasswordRequired, None)),
                 Ok((AuthOutcome::Match, None)),
@@ -1473,7 +1693,7 @@ mod tests {
     async fn a_match_is_returned_without_retrying() {
         let verdict = verify_until(
             Duration::from_secs(12),
-            true,
+            GiveUpRetry::UnlessDark,
             scripted(vec![Ok((AuthOutcome::Match, None))]),
         )
         .await;
@@ -1484,7 +1704,7 @@ mod tests {
     async fn a_no_match_is_final_even_where_retrying_is_enabled() {
         let verdict = verify_until(
             Duration::from_secs(12),
-            true,
+            GiveUpRetry::UnlessDark,
             scripted(vec![
                 Ok((AuthOutcome::NoMatch, None)),
                 Ok((AuthOutcome::Match, None)),
@@ -1498,7 +1718,7 @@ mod tests {
     async fn an_empty_frame_is_retried_until_a_face_arrives() {
         let verdict = verify_until(
             Duration::from_secs(12),
-            true,
+            GiveUpRetry::UnlessDark,
             scripted(vec![
                 Ok((AuthOutcome::Unavailable, Some(CaptureStatus::NoFace))),
                 Ok((AuthOutcome::Unavailable, Some(CaptureStatus::NoFace))),
@@ -1513,7 +1733,7 @@ mod tests {
     async fn darkness_is_not_retried() {
         let verdict = verify_until(
             Duration::from_secs(12),
-            true,
+            GiveUpRetry::UnlessDark,
             scripted(vec![
                 Ok((AuthOutcome::Unavailable, Some(CaptureStatus::TooDark))),
                 Ok((AuthOutcome::Match, None)),
@@ -1527,10 +1747,44 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn darkness_is_waited_out_for_the_kde_face_method() {
+        let verdict = verify_until(
+            Duration::from_secs(12),
+            GiveUpRetry::BrieflyDark,
+            scripted(vec![
+                Ok((AuthOutcome::Unavailable, Some(CaptureStatus::TooDark))),
+                Ok((AuthOutcome::Match, None)),
+            ]),
+        )
+        .await;
+        assert_eq!(verdict, Verdict::Reached(AuthOutcome::Match, None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lasting_darkness_is_reported_after_a_short_wait() {
+        let started = tokio::time::Instant::now();
+        let verdict = verify_until(
+            Duration::from_secs(12),
+            GiveUpRetry::BrieflyDark,
+            scripted(vec![Ok((
+                AuthOutcome::Unavailable,
+                Some(CaptureStatus::TooDark),
+            ))]),
+        )
+        .await;
+        assert_eq!(
+            verdict,
+            Verdict::Reached(AuthOutcome::Unavailable, Some(CaptureStatus::TooDark))
+        );
+        assert!(started.elapsed() >= DARK_WAIT);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_give_up_is_returned_once_without_retrying() {
         let verdict = verify_until(
             Duration::from_secs(12),
-            false,
+            GiveUpRetry::Never,
             scripted(vec![
                 Ok((AuthOutcome::Unavailable, Some(CaptureStatus::NoFace))),
                 Ok((AuthOutcome::Match, None)),
@@ -1547,7 +1801,7 @@ mod tests {
     async fn retrying_stops_at_the_budget_and_reports_the_last_reason() {
         let verdict = verify_until(
             Duration::from_secs(12),
-            true,
+            GiveUpRetry::UnlessDark,
             scripted(vec![Ok((
                 AuthOutcome::Unavailable,
                 Some(CaptureStatus::NoFace),
@@ -1562,7 +1816,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_scan_that_never_returns_is_reported_as_exhausted() {
-        let verdict = verify_until(Duration::from_secs(12), true, || {
+        let verdict = verify_until(Duration::from_secs(12), GiveUpRetry::UnlessDark, || {
             std::future::pending::<Attempt<Unreachable>>()
         })
         .await;
@@ -1570,9 +1824,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_hung_daemon_falls_back_before_the_scan() {
+        let start = tokio::time::Instant::now();
+        let result = within_setup_timeout(std::future::pending::<Result<(), c_int>>()).await;
+        assert_eq!(result, Err(PAM_AUTHINFO_UNAVAIL));
+        assert_eq!(start.elapsed(), DAEMON_SETUP_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_within_the_setup_timeout_is_kept() {
+        assert_eq!(within_setup_timeout(async { Ok(1) }).await, Ok(1));
+        assert_eq!(
+            within_setup_timeout(async { Err::<(), _>(PAM_IGNORE) }).await,
+            Err(PAM_IGNORE)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_unreachable_daemon_is_not_retried() {
-        let verdict =
-            verify_until(Duration::from_secs(12), true, scripted(vec![Err("no bus")])).await;
+        let verdict = verify_until(
+            Duration::from_secs(12),
+            GiveUpRetry::UnlessDark,
+            scripted(vec![Err("no bus")]),
+        )
+        .await;
         assert_eq!(verdict, Verdict::Failed);
     }
 
@@ -1580,7 +1855,7 @@ mod tests {
     async fn a_zero_budget_does_not_scan_at_all() {
         let verdict = verify_until(
             Duration::ZERO,
-            true,
+            GiveUpRetry::UnlessDark,
             || -> std::future::Ready<Attempt<Unreachable>> {
                 panic!("must not attempt verification with no budget")
             },

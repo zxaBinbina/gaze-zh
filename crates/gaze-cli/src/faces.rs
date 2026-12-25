@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use console::{Term, style};
+use console::style;
 use dialoguer::Confirm;
 use gaze_core::dbus::{GazeProxy, dbus_is_file_not_found, try_load_config_from_daemon};
 use serde::Serialize;
 
+use crate::output::PlainOutput;
 use crate::tui::Tone;
 use crate::{describe_dbus_error, exit_with_error, interactive_terminal, run_busy};
 
@@ -41,7 +42,7 @@ fn spectrum_badge(label: &str, enrolled: bool, configured: bool) -> String {
     }
 }
 
-fn write_no_faces(term: &Term, user: &str) -> anyhow::Result<()> {
+fn write_no_faces(term: &PlainOutput, user: &str) -> anyhow::Result<()> {
     term.write_line(&format!(
         "{} 未找到 {} 的人脸数据",
         style("i").cyan().bold(),
@@ -77,7 +78,7 @@ async fn print_faces_json(proxy: &GazeProxy<'_>, user: &str) -> anyhow::Result<(
             ir: *ir,
         })
         .collect();
-    println!("{}", serde_json::to_string(&Faces { user, faces })?);
+    PlainOutput::stdout().write_line(&serde_json::to_string(&Faces { user, faces })?)?;
     Ok(())
 }
 
@@ -89,7 +90,7 @@ pub async fn handle_list_faces(
     if json {
         return print_faces_json(proxy, user).await;
     }
-    let term = Term::stdout();
+    let term = PlainOutput::stdout();
     let cameras = try_load_config_from_daemon(proxy)
         .await
         .ok()
@@ -172,7 +173,7 @@ pub async fn handle_remove_face(
     user: &str,
     face: &str,
 ) -> anyhow::Result<()> {
-    let term = Term::stdout();
+    let term = PlainOutput::stdout();
     let result = run_busy(
         "删除人脸",
         format!("正在删除人脸 {face}…"),
@@ -204,7 +205,7 @@ pub async fn handle_rename_face(
     from: &str,
     to: &str,
 ) -> anyhow::Result<()> {
-    let term = Term::stdout();
+    let term = PlainOutput::stdout();
     let result = run_busy(
         "重命名人脸",
         format!("正在重命名人脸 {from} -> {to}…"),
@@ -238,7 +239,7 @@ pub async fn handle_rename_face(
 }
 
 pub async fn handle_duress(proxy: &GazeProxy<'_>, user: &str, clear: bool) -> anyhow::Result<()> {
-    let term = Term::stdout();
+    let term = PlainOutput::stdout();
     if clear {
         let cleared = match proxy.clear_duress(user).await {
             Ok(cleared) => cleared,
@@ -278,7 +279,7 @@ pub async fn handle_duress(proxy: &GazeProxy<'_>, user: &str, clear: bool) -> an
 }
 
 pub async fn handle_clear_user(proxy: &GazeProxy<'_>, user: &str, yes: bool) -> anyhow::Result<()> {
-    let term = Term::stdout();
+    let term = PlainOutput::stdout();
     if !yes {
         if !interactive_terminal() {
             anyhow::bail!(

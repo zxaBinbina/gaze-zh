@@ -162,7 +162,7 @@ pub(super) fn check_privileged_files(report: &mut Report) {
     if writable.is_empty() {
         report.pass(
             "服务文件权限",
-            "systemd 单元、DBus 策略及 polkit 动作均属于 root，组和其他用户不可写",
+            "服务文件、DBus 策略和 polkit 操作均归 root 所有，且组用户和其他用户不可写",
         );
     } else {
         report.error(
@@ -171,7 +171,7 @@ pub(super) fn check_privileged_files(report: &mut Report) {
                 "所属组中的任何用户都可让 gazed 执行其代码或自行授予访问权限：{}",
                 writable.join(", ")
             ),
-            "对每个文件运行 `sudo chown root:root <file>` 和 `sudo chmod 644 <file>`，或通过包管理器恢复。",
+            "请对每个文件运行 `sudo chown root:root <file>` 和 `sudo chmod go-w <file>`，或通过包管理器还原文件。",
         );
     }
 }
@@ -571,10 +571,10 @@ pub(super) fn check_polkit_pam(report: &mut Report) {
         return;
     }
     if pam_service_reaches_gaze("polkit-1", 2) {
-        report.pass("Polkit PAM", "polkit-1 服务会调用 Gaze 模块");
+        report.pass("Polkit PAM 认证", "polkit-1 服务会调用 Gaze 模块");
     } else {
         report.warning(
-            "Polkit PAM",
+            "Polkit PAM 认证",
             "polkit-1 服务不会调用 Gaze 模块，图形认证提示直接进入密码认证",
             format!(
                 "在 {POLKIT_PAM_FILE} 的第一条 auth 行之前添加 'auth        sufficient    pam_gaze.so'；文件不存在时先从 {VENDOR_PAM_DIR}/polkit-1 复制，然后重启 polkit。参见 https://gaze.gundulabs.com/guide/pam"

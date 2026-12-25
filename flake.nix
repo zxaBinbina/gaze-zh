@@ -2,7 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 {
-  description = "Gaze: Linux facial authentication (daemon, CLI, GUI, PAM, and GNOME Shell extension)";
+  description = "Gaze - Facial authentication for Linux";
+
+  nixConfig = {
+    extra-substituters = [ "https://packages.gundulabs.com/nix" ];
+    extra-trusted-public-keys = [
+      "packages.gundulabs.com-1:uY5WonaqWCfZZgW0ICD5iCOKYykuy/8uwKko9g2z0AQ="
+    ];
+  };
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -20,16 +27,18 @@
     {
       overlays.default = final: prev: {
         gaze = final.callPackage ./packaging/nix/gaze.nix { };
-        gaze-gui = final.callPackage ./packaging/nix/gaze-gui.nix { };
-        gaze-gnome-extension = final.callPackage ./packaging/nix/gnome-shell-extension.nix { };
+        gaze-gui = final.callPackage ./packaging/nix/gui.nix { };
+        gaze-gnome-extension = final.callPackage ./packaging/nix/gnome-extension.nix { };
         gaze-cinnamon-extension = final.callPackage ./packaging/nix/cinnamon-extension.nix { };
+        gaze-kcm = final.callPackage ./packaging/nix/kcm.nix { };
       };
 
       packages = forAllSystems (pkgs: rec {
         gaze = pkgs.callPackage ./packaging/nix/gaze.nix { };
-        gaze-gui = pkgs.callPackage ./packaging/nix/gaze-gui.nix { };
-        gaze-gnome-extension = pkgs.callPackage ./packaging/nix/gnome-shell-extension.nix { };
+        gaze-gui = pkgs.callPackage ./packaging/nix/gui.nix { };
+        gaze-gnome-extension = pkgs.callPackage ./packaging/nix/gnome-extension.nix { };
         gaze-cinnamon-extension = pkgs.callPackage ./packaging/nix/cinnamon-extension.nix { };
+        gaze-kcm = pkgs.callPackage ./packaging/nix/kcm.nix { };
         default = gaze;
       });
 
@@ -45,6 +54,7 @@
               package = lib.mkDefault packages.gaze;
               gui.package = lib.mkDefault packages.gaze-gui;
               gnome.extensionPackage = lib.mkDefault packages.gaze-gnome-extension;
+              kde.settingsPackage = lib.mkDefault packages.gaze-kcm;
             };
           };
         default = gaze;
@@ -76,6 +86,7 @@
           gaze
           gaze-gui
           gaze-gnome-extension
+          gaze-kcm
           ;
       });
 

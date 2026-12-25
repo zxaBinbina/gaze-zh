@@ -2,11 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use super::{
     DEFAULT_SECURITY_THRESHOLD, HYBRID_POLICY_OPTIONS, MAX_SECURITY_THRESHOLD,
     MIN_SECURITY_THRESHOLD, MODEL_QUALITY_OPTIONS, SECURITY_LEVEL_OPTIONS, index_of, value_at,
 };
+
+const CUSTOM_FIELDS: [&str; 5] = [
+    "detector",
+    "recognizer",
+    "rgb_threshold",
+    "ir_threshold",
+    "hybrid_policy",
+];
 
 fn default_level() -> String {
     "medium".to_string()
@@ -231,8 +240,27 @@ impl SecurityLevel {
         }
     }
 
-    // Accessors are total: an unknown level falls back to the medium models rather
-    // than panicking the daemon. Bad input is rejected up front by `validate()`.
+    pub fn fill_custom_gaps_from(&mut self, previous: &SecurityLevel) {
+        let form = previous.custom_form();
+        if !MODEL_QUALITY_OPTIONS.contains(&self.detector.as_str()) {
+            self.detector = form.detector;
+        }
+        if !MODEL_QUALITY_OPTIONS.contains(&self.recognizer.as_str()) {
+            self.recognizer = form.recognizer;
+        }
+        if !Self::threshold_in_range(self.rgb_threshold) {
+            self.rgb_threshold = form.rgb_threshold;
+        }
+        if !Self::threshold_in_range(self.ir_threshold) {
+            self.ir_threshold = form.ir_threshold;
+        }
+        if self.hybrid_policy.is_empty() {
+            self.hybrid_policy = form.hybrid_policy;
+        }
+    }
+
+    // Accessors are total rather than panicking the daemon. An unknown level keeps the medium
+    // models, so default enrollments still load, but matches as strictly as "maximum".
     pub fn detector(&self) -> &str {
         match self.level.as_str() {
             "low" | "medium" => "det_500m.onnx",
@@ -242,7 +270,7 @@ impl SecurityLevel {
                 _ => "det_500m.onnx",
             },
             other => {
-                tracing::warn!("安全级别 {other:?} 无效；使用中等检测器");
+                warn!("安全级别 {other:?} 无效；使用中等检测器");
                 "det_500m.onnx"
             }
         }
@@ -257,7 +285,7 @@ impl SecurityLevel {
                 _ => "w600k_mbf.onnx",
             },
             other => {
-                tracing::warn!("安全级别 {other:?} 无效；使用中等识别器");
+                warn!("安全级别 {other:?} 无效；使用中等识别器");
                 "w600k_mbf.onnx"
             }
         }
@@ -296,45 +324,62 @@ impl SecurityLevel {
         if self.level != "custom" {
             return errors;
         }
+        errors.extend(
+            CUSTOM_FIELDS
+                .iter()
+                .filter_map(|name| self.custom_field_error(name)),
+        );
+        errors
+    }
 
-        for (name, quality) in [
-            ("detector", self.detector.as_str()),
-            ("recognizer", self.recognizer.as_str()),
-        ] {
-            if !MODEL_QUALITY_OPTIONS.contains(&quality) {
-                errors.push(SecurityValidationError {
-                    field: SecurityField::ModelQuality,
-                    message: format!(
-                        "{name} 级别 {quality:?} 无效：应为 \"standard\" 或 \"accurate\""
-                    ),
-                });
+    fn custom_field_error(&self, name: &str) -> Option<SecurityValidationError> {
+        match name {
+            "detector" | "recognizer" => {
+                let quality = if name == "detector" {
+                    &self.detector
+                } else {
+                    &self.recognizer
+                };
+                (!MODEL_QUALITY_OPTIONS.contains(&quality.as_str())).then(|| {
+                    SecurityValidationError {
+                        field: SecurityField::ModelQuality,
+                        message: format!(
+                            "{name} 级别 {quality:?} 无效：应为 \"standard\" 或 \"accurate\""
+                        ),
+                    }
+                })
             }
-        }
-        for (name, threshold) in [
-            ("rgb_threshold", self.rgb_threshold),
-            ("ir_threshold", self.ir_threshold),
-        ] {
-            if !Self::threshold_in_range(threshold) {
-                errors.push(SecurityValidationError {
+            "rgb_threshold" | "ir_threshold" => {
+                let threshold = if name == "rgb_threshold" {
+                    self.rgb_threshold
+                } else {
+                    self.ir_threshold
+                };
+                (!Self::threshold_in_range(threshold)).then(|| SecurityValidationError {
                     field: SecurityField::Threshold,
                     message: format!(
                         "security.{name} 必须在 {MIN_SECURITY_THRESHOLD} 到 {MAX_SECURITY_THRESHOLD} 之间，当前为 {threshold}"
                     ),
-                });
+                })
             }
-        }
-        if !self.hybrid_policy.is_empty()
-            && !HYBRID_POLICY_OPTIONS.contains(&self.hybrid_policy.as_str())
-        {
-            errors.push(SecurityValidationError {
+            "hybrid_policy" => (!self.hybrid_policy.is_empty()
+                && !HYBRID_POLICY_OPTIONS.contains(&self.hybrid_policy.as_str()))
+            .then(|| SecurityValidationError {
                 field: SecurityField::HybridPolicy,
                 message: format!(
                     "security.hybrid_policy 的值 {:?} 无效：应为 {:?} 之一",
                     self.hybrid_policy, HYBRID_POLICY_OPTIONS
                 ),
-            });
+            }),
+            _ => None,
         }
-        errors
+    }
+
+    pub fn validate_custom_field(&self, name: &str) -> anyhow::Result<()> {
+        match self.custom_field_error(name) {
+            Some(err) => Err(anyhow::anyhow!(err.message)),
+            None => Ok(()),
+        }
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -371,22 +416,28 @@ impl SecurityLevel {
             "maximum" => 0.6,
             "custom" if Self::threshold_in_range(custom_threshold) => custom_threshold as f32,
             "custom" => {
-                tracing::warn!(
+                warn!(
                     spectrum,
                     threshold = custom_threshold,
                     "安全阈值超出范围；使用中等级别的默认值"
                 );
                 DEFAULT_SECURITY_THRESHOLD as f32
             }
-            _ => 0.4,
+            _ => 0.6,
         }
     }
 
     pub fn effective(&self) -> Self {
         let mut resolved = self.clone();
         if !SECURITY_LEVEL_OPTIONS.contains(&self.level.as_str()) {
-            resolved.level = "medium".to_string();
-            return resolved;
+            let form = self.custom_form();
+            return Self::custom_with_thresholds(
+                form.detector,
+                form.recognizer,
+                form.rgb_threshold,
+                form.ir_threshold,
+                form.hybrid_policy,
+            );
         }
         if self.level != "custom" {
             return resolved;
@@ -410,11 +461,11 @@ impl SecurityLevel {
         match self.level.as_str() {
             "low" => "or",
             "medium" | "high" => "fallback_on_dark",
-            "maximum" => "and",
             "custom" if HYBRID_POLICY_OPTIONS.contains(&self.hybrid_policy.as_str()) => {
                 &self.hybrid_policy
             }
-            _ => "fallback_on_dark",
+            "custom" => "fallback_on_dark",
+            _ => "and",
         }
     }
 }
@@ -656,12 +707,15 @@ mod tests {
     }
 
     #[test]
-    fn unknown_level_falls_back_to_medium_without_panicking() {
+    fn unknown_level_keeps_medium_models_with_the_strictest_matching() {
         let mut level = SecurityLevel::medium();
         level.level = "bogus".to_string();
         assert_eq!(level.detector(), "det_500m.onnx");
         assert_eq!(level.recognizer(), "w600k_mbf.onnx");
-        assert!((level.threshold() - 0.4).abs() < f32::EPSILON);
+        let strictest = SecurityLevel::maximum();
+        assert_eq!(level.rgb_threshold(), strictest.rgb_threshold());
+        assert_eq!(level.ir_threshold(), strictest.ir_threshold());
+        assert_eq!(level.hybrid_policy(), strictest.hybrid_policy());
     }
 
     #[test]
@@ -681,7 +735,7 @@ mod tests {
         assert_eq!(config.security.hybrid_policy(), "and");
 
         config.security.level = "unknown".to_string();
-        assert_eq!(config.security.hybrid_policy(), "fallback_on_dark");
+        assert_eq!(config.security.hybrid_policy(), "and");
 
         config.security.level = "custom".to_string();
         config.security.hybrid_policy = "and".to_string();
@@ -807,7 +861,8 @@ mod tests {
 
         level.level = "extreme".to_string();
         let resolved = level.effective();
-        assert_eq!(resolved.level, "medium");
+        assert_eq!(resolved.level, "custom");
+        assert!(resolved.validate().is_ok());
         assert_eq!(resolved.rgb_threshold(), level.rgb_threshold());
         assert_eq!(resolved.hybrid_policy(), level.hybrid_policy());
         assert_eq!(resolved.detector(), level.detector());

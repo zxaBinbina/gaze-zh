@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use tracing::{info, warn};
 
 mod security;
 
@@ -55,6 +56,7 @@ pub const MIN_DURESS_CLOSED_THRESHOLD: f64 = 0.5;
 pub const MAX_DURESS_CLOSED_THRESHOLD: f64 = 0.99;
 pub const DEFAULT_DURESS_HOLD_MS: u64 = 600;
 pub const MAX_DURESS_HOLD_MS: u64 = 5000;
+pub const MAX_AUTH_DELAY_MS: u64 = 10_000;
 pub const MAX_IR_FRAME_DIMENSION: u32 = 4096;
 pub const MAX_CAMERA_FALLBACKS: usize = 3;
 pub const CAMERA_FALLBACK_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
@@ -910,7 +912,7 @@ impl AuthConfig {
             "screen_lock" => "screen_lock",
             "" | "all" => "all",
             other => {
-                tracing::warn!("启动延迟范围 {other:?} 无效；对每次认证应用延迟");
+                warn!("启动延迟范围 {other:?} 无效；对每次认证应用延迟");
                 "all"
             }
         }
@@ -926,6 +928,23 @@ impl AuthConfig {
         }
     }
 
+    pub fn validate(&self) -> anyhow::Result<()> {
+        for (name, value) in [
+            ("start_delay_ms", self.start_delay_ms),
+            ("resume_grace_ms", self.resume_grace_ms),
+        ] {
+            if value > MAX_AUTH_DELAY_MS {
+                anyhow::bail!("auth.{name} 最多允许 {MAX_AUTH_DELAY_MS}，当前值为 {value}");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clamp_delays(&mut self) {
+        self.start_delay_ms = self.start_delay_ms.min(MAX_AUTH_DELAY_MS);
+        self.resume_grace_ms = self.resume_grace_ms.min(MAX_AUTH_DELAY_MS);
+    }
+
     pub fn effective_start_delay_ms(&self, resumed: bool, surface: AuthSurface) -> u64 {
         self.start_delay_after_lock_ms(resumed, surface, None)
     }
@@ -937,16 +956,17 @@ impl AuthConfig {
         surface: AuthSurface,
         lock_elapsed_ms: Option<u64>,
     ) -> u64 {
+        let start_delay_ms = self.start_delay_ms.min(MAX_AUTH_DELAY_MS);
         let start = if self.start_delay_applies_to(surface) {
             match lock_elapsed_ms {
-                Some(elapsed) => self.start_delay_ms.saturating_sub(elapsed),
-                None => self.start_delay_ms,
+                Some(elapsed) => start_delay_ms.saturating_sub(elapsed),
+                None => start_delay_ms,
             }
         } else {
             0
         };
         if resumed {
-            start.max(self.resume_grace_ms)
+            start.max(self.resume_grace_ms.min(MAX_AUTH_DELAY_MS))
         } else {
             start
         }
@@ -1069,6 +1089,14 @@ const CAMERA_SYSTEM_KEYS: [&str; 7] = [
     "emitter_enabled",
     "ir_source_marker",
     "ir_source_driver",
+];
+
+const PRESET_RESOLVED_KEYS: [&str; 5] = [
+    "security.detector",
+    "security.recognizer",
+    "security.rgb_threshold",
+    "security.ir_threshold",
+    "security.hybrid_policy",
 ];
 
 const FILE_ONLY_CONFIG_KEYS: [&str; 10] = [
@@ -1260,7 +1288,28 @@ impl Config {
         toml_edit::ser::to_document(self).is_ok_and(|doc| doc.get(root).is_some())
     }
 
+    pub fn resolved_view(&self) -> Config {
+        let mut view = self.clone();
+        if view.security.level != "custom" {
+            let form = self.security.custom_form();
+            view.security.detector = form.detector;
+            view.security.recognizer = form.recognizer;
+            view.security.rgb_threshold = form.rgb_threshold;
+            view.security.ir_threshold = form.ir_threshold;
+            view.security.hybrid_policy = form.hybrid_policy;
+        }
+        view
+    }
+
+    pub fn preset_overrides(&self, key: &str) -> bool {
+        self.security.level != "custom" && PRESET_RESOLVED_KEYS.contains(&key)
+    }
+
     pub fn get_key(&self, key: &str) -> anyhow::Result<String> {
+        self.resolved_view().get_stored_key(key)
+    }
+
+    pub fn get_stored_key(&self, key: &str) -> anyhow::Result<String> {
         let doc = toml_edit::ser::to_document(self)?;
         let mut item = doc.as_item();
         for part in key.split('.') {
@@ -1283,9 +1332,7 @@ impl Config {
             .rsplit_once('.')
             .ok_or_else(|| anyhow::anyhow!("请使用 节名.设置名，例如 `security.level`"))?;
         if FILE_ONLY_CONFIG_KEYS.contains(&key) || FILE_ONLY_CONFIG_SECTIONS.contains(&section) {
-            anyhow::bail!(
-                "`{key}` 只能在 {CONFIG_PATH} 中设置；请编辑后重启 gazed（restart gazed）"
-            );
+            anyhow::bail!("`{key}` 只能在 {CONFIG_PATH} 中设置；请编辑后重启 gazed");
         }
         let mut doc = toml_edit::ser::to_document(self)?;
         let mut table = doc.as_item_mut();
@@ -1328,14 +1375,21 @@ impl Config {
             _ => anyhow::bail!("无法通过命令行设置 `{key}`；请编辑 {CONFIG_PATH}"),
         };
         table.insert(leaf, value);
-        let config: Config = toml_edit::de::from_document(doc)
+        let mut config: Config = toml_edit::de::from_document(doc)
             .map_err(|e| anyhow::anyhow!("`{key}` 的值无效：{e}"))?;
+        if key == "security.level" && config.security.level == "custom" {
+            config.security.fill_custom_gaps_from(&self.security);
+        }
         config.security.validate()?;
+        if let Some(field) = key.strip_prefix("security.") {
+            config.security.validate_custom_field(field)?;
+        }
         config.enrollment.validate()?;
         config.inference.validate()?;
         config.liveness.validate()?;
         config.cameras.validate()?;
         config.duress.validate()?;
+        config.auth.validate()?;
         Ok(config)
     }
 
@@ -1347,8 +1401,8 @@ impl Config {
             return;
         };
         match replace_file_atomically(Path::new(path), &migrated) {
-            Ok(()) => tracing::info!("已迁移 {path} 中的旧版配置"),
-            Err(e) => tracing::warn!("无法将迁移后的配置写入 {path}：{e}"),
+            Ok(()) => info!("已迁移 {path} 中的旧版配置"),
+            Err(e) => warn!("无法将迁移后的配置写入 {path}：{e}"),
         }
     }
 
@@ -1356,31 +1410,33 @@ impl Config {
         if Path::new(path).exists() {
             let contents = std::fs::read_to_string(path)?;
             let contents = migrate_legacy_config_contents(&contents).unwrap_or(contents);
-            let config: Config = toml_edit::de::from_str(&contents)?;
+            let mut config: Config = toml_edit::de::from_str(&contents)?;
             for key in unknown_config_keys(&contents) {
-                tracing::warn!(
-                    "{path} 设置了 Gaze 不读取的 {key}；该设置不会生效，可能存在拼写错误"
-                );
+                warn!("{path} 设置了 Gaze 不读取的 {key}；该设置不会生效，可能存在拼写错误");
             }
             // Keep startup available for an invalid level: warn and let the total
             // accessors fall back. `set_config` rejects invalid admin input earlier.
             if let Err(e) = config.security.validate() {
-                tracing::warn!("{e}；无效的安全字段将使用安全的默认值");
+                warn!("{e}；无效的安全字段将使用安全的默认值");
             }
             if let Err(e) = config.enrollment.validate() {
-                tracing::warn!("{e}；使用默认录入人脸大小比例");
+                warn!("{e}；使用默认录入人脸大小比例");
             }
             if let Err(e) = config.inference.validate() {
-                tracing::warn!("{e}；加载模型时将检查推理配置");
+                warn!("{e}；加载模型时将检查推理配置");
             }
             if let Err(e) = config.liveness.validate() {
-                tracing::warn!("{e}；使用默认活体检测设置");
+                warn!("{e}；使用默认活体检测设置");
             }
             if let Err(e) = config.cameras.validate() {
-                tracing::warn!("{e}；无效的摄像头设置将使用默认值");
+                warn!("{e}；无效的摄像头设置将使用默认值");
+            }
+            if let Err(e) = config.auth.validate() {
+                warn!("{e}；改用 {MAX_AUTH_DELAY_MS} 毫秒");
+                config.auth.clamp_delays();
             }
             if let Err(e) = config.duress.validate() {
-                tracing::warn!(
+                warn!(
                     "{e}；无效的 duress.closed_threshold 使用默认值，duress.hold_ms 的上限为 {MAX_DURESS_HOLD_MS}"
                 );
             }
@@ -1795,6 +1851,110 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_level_still_checks_the_custom_value_being_set() {
+        let config = Config::default();
+        assert_eq!(config.security.level, "medium");
+        assert!(config.with_key("security.rgb_threshold", "-0.1").is_err());
+        assert!(config.with_key("security.ir_threshold", "1.5").is_err());
+        assert!(config.with_key("security.detector", "bogus").is_err());
+        assert!(config.with_key("security.hybrid_policy", "xor").is_err());
+        let set = config.with_key("security.rgb_threshold", "0.45").unwrap();
+        assert_eq!(set.security.rgb_threshold, 0.45);
+        assert!(config.with_key("security.detector", "accurate").is_ok());
+    }
+
+    #[test]
+    fn auth_delays_are_capped_when_set_and_when_read_from_the_file() {
+        let config = Config::default();
+        assert!(config.with_key("auth.start_delay_ms", "10000").is_ok());
+        assert!(config.with_key("auth.start_delay_ms", "10001").is_err());
+        assert!(
+            config
+                .with_key("auth.resume_grace_ms", "99999999999")
+                .is_err()
+        );
+
+        let auth: AuthConfig = toml_edit::de::from_str(
+            "start_delay_ms = 99999999\nresume_grace_ms = 99999999\nstart_delay_scope = \"all\"\n",
+        )
+        .unwrap();
+        assert!(auth.validate().is_err());
+        assert_eq!(
+            auth.effective_start_delay_ms(false, AuthSurface::Elevation),
+            MAX_AUTH_DELAY_MS
+        );
+        assert_eq!(
+            auth.effective_start_delay_ms(true, AuthSurface::ScreenLock),
+            MAX_AUTH_DELAY_MS
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_delay_cap_loads_capped_and_still_takes_other_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[auth]\nstart_delay_ms = 20000\nresume_grace_ms = 99999\n",
+        )
+        .unwrap();
+        let config = Config::load_from(path.to_str().unwrap()).unwrap();
+        assert_eq!(config.auth.start_delay_ms, MAX_AUTH_DELAY_MS);
+        assert_eq!(config.auth.resume_grace_ms, MAX_AUTH_DELAY_MS);
+        assert!(config.with_key("liveness.enabled", "false").is_ok());
+    }
+
+    #[test]
+    fn a_preset_level_reports_the_security_values_it_resolves_to() {
+        let config = Config::default();
+        assert_eq!(config.get_key("security.rgb_threshold").unwrap(), "0.4");
+        assert_eq!(config.get_key("security.ir_threshold").unwrap(), "0.4");
+        assert_eq!(config.get_key("security.detector").unwrap(), "standard");
+        assert_eq!(
+            config.get_key("security.hybrid_policy").unwrap(),
+            "fallback_on_dark"
+        );
+        assert_eq!(
+            config.get_stored_key("security.rgb_threshold").unwrap(),
+            "0.0"
+        );
+        assert!(config.preset_overrides("security.rgb_threshold"));
+        assert!(!config.preset_overrides("security.level"));
+
+        let custom = config
+            .with_key("security.level", "custom")
+            .unwrap()
+            .with_key("security.rgb_threshold", "0.45")
+            .unwrap();
+        assert_eq!(custom.get_key("security.rgb_threshold").unwrap(), "0.45");
+        assert!(!custom.preset_overrides("security.rgb_threshold"));
+        assert!(
+            custom
+                .resolved_view()
+                .to_toml()
+                .unwrap()
+                .contains("rgb_threshold = 0.45")
+        );
+    }
+
+    #[test]
+    fn switching_to_custom_keeps_stored_values_and_fills_the_rest_from_the_preset() {
+        let config = Config::default()
+            .with_key("security.level", "high")
+            .unwrap();
+        let custom = config.with_key("security.level", "custom").unwrap();
+        assert_eq!(custom.security.detector, "accurate");
+        assert_eq!(custom.security.rgb_threshold, 0.5);
+        assert_eq!(custom.security.hybrid_policy, "fallback_on_dark");
+
+        let mut leftover = Config::default();
+        leftover.security.rgb_threshold = 0.45;
+        let custom = leftover.with_key("security.level", "custom").unwrap();
+        assert_eq!(custom.security.rgb_threshold, 0.45);
+        assert_eq!(custom.security.ir_threshold, 0.4);
+    }
+
+    #[test]
     fn config_keys_round_trip_through_get_and_set() {
         let config = Config::default();
         let enabled = config.liveness.enabled;
@@ -1845,7 +2005,10 @@ mod tests {
             ("duress.hold_ms", "900"),
         ] {
             let err = config.with_key(key, value).unwrap_err().to_string();
-            assert!(err.contains("restart gazed"), "{key}: {err}");
+            assert!(
+                err.contains("只能在") && err.contains(CONFIG_PATH),
+                "{key}: {err}"
+            );
         }
     }
     use std::fs;

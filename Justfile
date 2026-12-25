@@ -1,15 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Justfile for Gaze: https://gaze.gundulabs.com
-# Run `just` to see available targets.
-
 set lazy
 
 # Host architecture from just; can be overridden: just arch=aarch64 package deb
 arch := env("ARCH", arch())
 # Package version; defaults to the git tag (strip leading v)
-version := if env("VERSION", "") != "" { env("VERSION") } else { trim_start_match(shell("git describe --tags --always"), "v") }
+version := if env("VERSION", "") != "" { env("VERSION") } else { replace_regex(trim_start_match(shell("git describe --tags --always"), "v"), '^(.+)-([0-9]+)-g([0-9a-f]+)$', '$1.r$2.g$3') }
 # Package release/revision; distro builds set this to keep artifacts distinct.
 package_release := env("PACKAGE_RELEASE", "1")
 # Required packaging tool; evaluated only by packaging recipes.
@@ -160,6 +157,21 @@ build-flatpak: prepare-flatpak-vendor
     mkdir -p dist/packages {{ quote(flatpak_repo_dir) }}
     flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 
+    for attempt in 1 2 3 4; do \
+        flatpak-builder \
+            --download-only \
+            --force-clean \
+            --install-deps-from=flathub \
+            --state-dir={{ quote(flatpak_state_dir) }} \
+            --arch="$(flatpak --default-arch)" \
+            --user \
+            {{ quote(flatpak_build_dir) }} \
+            packaging/flatpak/com.gundulabs.Gaze.yaml && break; \
+        [ "$attempt" -lt 4 ] || exit 1; \
+        echo "Source download failed (attempt $attempt), retrying in $((attempt * 15))s" >&2; \
+        sleep $((attempt * 15)); \
+    done
+
     flatpak-builder \
         --force-clean \
         --disable-rofiles-fuse \
@@ -172,7 +184,7 @@ build-flatpak: prepare-flatpak-vendor
         --user \
         $( [ -n "${FLATPAK_GPG_SIGN:-}" ] && printf '%s' "--gpg-sign=${FLATPAK_GPG_SIGN}" ) \
         {{ quote(flatpak_build_dir) }} \
-        packaging/flatpak/com.gundulabs.Gaze.yml
+        packaging/flatpak/com.gundulabs.Gaze.yaml
 
     arch="$(flatpak --default-arch)"; \
     flatpak build-bundle \
@@ -193,6 +205,11 @@ build-flatpak: prepare-flatpak-vendor
             printf 'GPGKey=%s\n' "$pubkey" >> "$f"; \
         done; \
     fi
+
+# Build the flake packages into a binary cache of the paths cache.nixos.org lacks
+[group("build")]
+build-nix-cache out="dist/nix-cache":
+    scripts/build-nix-cache.sh {{ quote(out) }}
 
 # ── package ───────────────────────────────────────────────────────────────────
 
@@ -585,7 +602,8 @@ _verify-package format:
     want_files /usr/bin/gazed /usr/bin/gaze \
         /etc/dbus-1/system.d/com.gundulabs.Gaze.conf \
         /usr/share/polkit-1/actions/com.gundulabs.gaze.policy \
-        /usr/lib/systemd/system/gazed.service
+        /usr/lib/systemd/system/gazed.service \
+        /usr/lib/dinit.d/gazed /usr/lib/gaze/gazed-dinit
     want_size /usr/bin/gazed 100000
     want_size /usr/bin/gaze 100000
     want_config /etc/dbus-1/system.d/com.gundulabs.Gaze.conf
@@ -773,7 +791,7 @@ package-prebuilt format: _dist-packages prepare-ort build-locales
 
     configs=(packaging/nfpm/gaze.yaml packaging/nfpm/gui.yaml packaging/nfpm/gnome-extension.yaml packaging/nfpm/cinnamon-extension.yaml packaging/nfpm/hyprlock.yaml packaging/nfpm/kde.yaml packaging/nfpm/omarchy.yaml)
     if [ "{{ format }}" = rpm ] && scripts/is-suse.sh; then
-        configs=(packaging/nfpm/gaze-opensuse.yaml packaging/nfpm/gui.yaml packaging/nfpm/gnome-extension-opensuse.yaml packaging/nfpm/cinnamon-extension.yaml packaging/nfpm/hyprlock-opensuse.yaml packaging/nfpm/kde.yaml packaging/nfpm/omarchy.yaml)
+        configs=(packaging/nfpm/gaze-suse.yaml packaging/nfpm/gui.yaml packaging/nfpm/gnome-extension-suse.yaml packaging/nfpm/cinnamon-extension.yaml packaging/nfpm/hyprlock-suse.yaml packaging/nfpm/kde.yaml packaging/nfpm/omarchy.yaml)
     fi
 
     for config in "${configs[@]}"; do {{ quote(just_executable()) }} _nfpm "$config" "{{ format }}"; done
@@ -818,6 +836,7 @@ srpm: _dist-packages _srpm-sources
     export SCRIPTLET_MAIN_POST="$(cat packaging/scriptlets/postinst-rpm.sh)"
     export SCRIPTLET_EXTENSION_PRETRANS="$(cat packaging/scriptlets/pretrans-zh-gnome.sh)"
     export SCRIPTLET_EXTENSION_POSTTRANS="$(cat packaging/scriptlets/posttrans-zh-gnome.sh)"
+    export SCRIPTLET_MAIN_PREUN="$(cat packaging/scriptlets/prerm-rpm.sh)"
     export SCRIPTLET_EXTENSION_POST="$(cat packaging/scriptlets/postinst-gnome-extension.sh)"
     export SCRIPTLET_EXTENSION_POSTUN="$(cat packaging/scriptlets/postrm-gnome-extension.sh)"
     export SCRIPTLET_OMARCHY_PREUN="$(cat packaging/scriptlets/prerm-omarchy.sh)"
@@ -832,7 +851,7 @@ srpm: _dist-packages _srpm-sources
 
     mkdir -p "{{ srpm_topdir }}/SPECS"
     spec="{{ srpm_topdir }}/SPECS/gaze.spec"
-    envsubst '$VERSION $PACKAGE_RELEASE $ORT_VERSION $CHANGELOG_DATE $SCRIPTLET_EXTENSION_PRETRANS $SCRIPTLET_EXTENSION_POSTTRANS $SCRIPTLET_KDE_PRETRANS $SCRIPTLET_KDE_POSTTRANS $SCRIPTLET_MAIN_POST $SCRIPTLET_EXTENSION_POST $SCRIPTLET_EXTENSION_POSTUN $SCRIPTLET_OMARCHY_PREUN $SCRIPTLET_OMARCHY_POST $SCRIPTLET_HYPRLOCK_POST $SCRIPTLET_HYPRLOCK_POSTUN $SCRIPTLET_KDE_POST $SCRIPTLET_KDE_PREUN $SCRIPTLET_KDE_POSTUN' \
+    envsubst '$VERSION $PACKAGE_RELEASE $ORT_VERSION $CHANGELOG_DATE $SCRIPTLET_EXTENSION_PRETRANS $SCRIPTLET_EXTENSION_POSTTRANS $SCRIPTLET_KDE_PRETRANS $SCRIPTLET_KDE_POSTTRANS $SCRIPTLET_MAIN_POST $SCRIPTLET_MAIN_PREUN $SCRIPTLET_EXTENSION_POST $SCRIPTLET_EXTENSION_POSTUN $SCRIPTLET_OMARCHY_PREUN $SCRIPTLET_OMARCHY_POST $SCRIPTLET_HYPRLOCK_POST $SCRIPTLET_HYPRLOCK_POSTUN $SCRIPTLET_KDE_POST $SCRIPTLET_KDE_PREUN $SCRIPTLET_KDE_POSTUN' \
         < packaging/rpm/gaze.spec.in > "$spec"
 
     {{ quote(rpmbuild) }} -bs "$spec" --define "_topdir $PWD/{{ srpm_topdir }}"
@@ -880,6 +899,7 @@ setup-hooks:
 test: prepare-ort prepare-opencv
     @{{ gui_notice }}
     {{ opencv_env }} cargo test --workspace {{ gui_exclude }} --release
+    bash scripts/test-install.sh
     bash scripts/test-keyring-pam.sh
     bash scripts/test-kwallet-pam.sh
 

@@ -22,7 +22,8 @@ K_PLUGIN_CLASS_WITH_JSON(GazeKcm, "kcm_gaze.json")
 
 namespace
 {
-constexpr int TestTimeoutMs = 20000;
+// Used when the daemon predates VerifyTimeoutMs.
+constexpr int DefaultTestTimeoutMs = 20000;
 constexpr int TestResultMs = 4000;
 
 QString enrollPrompt(const QString &id)
@@ -77,6 +78,19 @@ bool isMonoFormat(quint32 pixelformat)
     return mono.contains(QByteArray(code, sizeof(code)));
 }
 
+bool streamsIrAsNv12(const QString &device)
+{
+    static const QList<QByteArray> cameras{"usb:v413cpc015"};
+    QFile modalias(QStringLiteral("/sys/class/video4linux/%1/device/modalias").arg(device.section(QLatin1Char('/'), -1)));
+    if (!modalias.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray value = modalias.readAll().trimmed().toLower();
+    return std::any_of(cameras.cbegin(), cameras.cend(), [&](const QByteArray &camera) {
+        return value.startsWith(camera);
+    });
+}
+
 CameraKind cameraKind(const QString &device)
 {
     const int fd = ::open(QFile::encodeName(device).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -87,14 +101,18 @@ CameraKind cameraKind(const QString &device)
     format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     bool sawFormat = false;
     bool color = false;
+    bool onlyNv12 = true;
     for (; ::ioctl(fd, VIDIOC_ENUM_FMT, &format) == 0; ++format.index) {
         sawFormat = true;
+        onlyNv12 = onlyNv12 && format.pixelformat == V4L2_PIX_FMT_NV12;
         if (!isMonoFormat(format.pixelformat)) {
             color = true;
-            break;
         }
     }
     ::close(fd);
+    if (sawFormat && onlyNv12 && streamsIrAsNv12(device)) {
+        return CameraKind::Infrared;
+    }
     return sawFormat && !color ? CameraKind::Infrared : CameraKind::Color;
 }
 }
@@ -114,7 +132,6 @@ GazeKcm::GazeKcm(QObject *parent, const KPluginMetaData &data)
     bus.connect(GazeBus::Service, GazeBus::Path, GazeBus::Service, QStringLiteral("VerifyDiagnostic"), this, SLOT(onVerifyDiagnostic(QDBusMessage)));
 
     m_testTimeout.setSingleShot(true);
-    m_testTimeout.setInterval(TestTimeoutMs);
     connect(&m_testTimeout, &QTimer::timeout, this, [this] {
         if (m_testState != QLatin1String("running")) {
             return;
@@ -131,7 +148,8 @@ GazeKcm::GazeKcm(QObject *parent, const KPluginMetaData &data)
         Q_EMIT testChanged();
     });
 
-    auto *watcher = new QDBusServiceWatcher(QString(GazeBus::Service), bus, QDBusServiceWatcher::WatchForRegistration, this);
+    auto *watcher = new QDBusServiceWatcher(QString(GazeBus::Service), bus, QDBusServiceWatcher::WatchForRegistration | QDBusServiceWatcher::WatchForUnregistration, this);
+    connect(watcher, &QDBusServiceWatcher::serviceUnregistered, this, &GazeKcm::serviceLost);
     connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, [this] {
         refresh();
         m_settings.load();
@@ -269,6 +287,16 @@ void GazeKcm::finishEnroll(const QString &state, const QString &prompt)
     refresh();
 }
 
+void GazeKcm::serviceLost()
+{
+    const QString lost = i18n("Lost contact with the Gaze daemon");
+    if (m_enrollState == QLatin1String("running")) {
+        finishEnroll(QStringLiteral("failed"), lost);
+    } else if (m_testState == QLatin1String("running")) {
+        finishTest(QStringLiteral("failed"), lost);
+    }
+}
+
 void GazeKcm::startEnroll(const QString &name)
 {
     if (busy()) {
@@ -379,9 +407,24 @@ void GazeKcm::testFace()
     m_testDiagnostic.clear();
     m_testState = QStringLiteral("running");
     Q_EMIT testChanged();
+    call(QStringLiteral("VerifyTimeoutMs"), {}, [this](const QDBusMessage &reply) {
+        if (m_testState != QLatin1String("running")) {
+            return;
+        }
+        const bool known = reply.type() != QDBusMessage::ErrorMessage;
+        m_testTimeout.setInterval(known ? int(reply.arguments().value(0).toUInt()) : DefaultTestTimeoutMs);
+        startTest();
+    });
+}
+
+void GazeKcm::startTest()
+{
     claimAnd(
         QStringLiteral("VerifyStart"), {QStringLiteral("any")},
         [this](const QString &error) {
+            if (m_testState != QLatin1String("running")) {
+                return;
+            }
             setError(error);
             finishTest(QStringLiteral("failed"));
         },

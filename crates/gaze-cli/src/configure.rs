@@ -5,14 +5,15 @@ use console::{Term, style};
 use dialoguer::{Confirm, Input, Select, theme::Theme};
 use gaze_core::config::{
     AuthConfig, CameraSources, Config, DEFAULT_SECURITY_THRESHOLD, HYBRID_POLICY_LABELS,
-    INFERENCE_DEVICE_LABELS, MAX_ENROLLMENT_FACE_SIZE_RATIO, MAX_LIVENESS_MAX_SECONDS,
-    MAX_LIVENESS_THRESHOLD, MAX_SECURITY_THRESHOLD, MIN_ENROLLMENT_FACE_SIZE_RATIO,
-    MIN_LIVENESS_MAX_SECONDS, MIN_LIVENESS_THRESHOLD, MIN_SECURITY_THRESHOLD, MODEL_QUALITY_LABELS,
-    START_DELAY_SCOPE_LABELS, SecurityLevel,
+    INFERENCE_DEVICE_LABELS, MAX_AUTH_DELAY_MS, MAX_ENROLLMENT_FACE_SIZE_RATIO,
+    MAX_LIVENESS_MAX_SECONDS, MAX_LIVENESS_THRESHOLD, MAX_SECURITY_THRESHOLD,
+    MIN_ENROLLMENT_FACE_SIZE_RATIO, MIN_LIVENESS_MAX_SECONDS, MIN_LIVENESS_THRESHOLD,
+    MIN_SECURITY_THRESHOLD, MODEL_QUALITY_LABELS, START_DELAY_SCOPE_LABELS, SecurityLevel,
 };
 use gaze_core::dbus::{GazeProxy, apply_config_to_daemon, apply_config_with_keyring_to_daemon};
 use gaze_vision::camera::CameraChoice;
 
+use crate::output::PlainOutput;
 use crate::{get_current_user, keyring};
 use std::collections::{BTreeMap, BTreeSet};
 use toml_edit::TableLike;
@@ -23,7 +24,7 @@ pub fn config_show_text(config: &Config) -> anyhow::Result<String> {
          # security: detector = {}, recognizer = {}, rgb_threshold = {:.2}, ir_threshold = {:.2}, hybrid_policy = {}\n\
          # cameras.parallel_capture = {}\n\
          # auth.start_delay_scope = {}\n",
-        config.to_toml()?.trim_end(),
+        config.resolved_view().to_toml()?.trim_end(),
         config.security.detector(),
         config.security.recognizer(),
         config.security.rgb_threshold(),
@@ -118,19 +119,46 @@ pub fn change_summary(before: &Config, after: &Config) -> anyhow::Result<Vec<Str
         .collect())
 }
 
-pub fn print_apply_notes(before: &Config, after: &Config) {
+pub fn print_apply_notes(before: &Config, after: &Config) -> std::io::Result<()> {
+    let term = PlainOutput::stdout();
     if before.security.recognizer() != after.security.recognizer() {
-        println!(
+        term.write_line(
             "应用此模型更改后，请先用 gaze refine-face PROFILE 为已有档案重新采集，再使用人脸解锁。旧样本仍保留在磁盘上，但无法与新的识别模型匹配。"
-        );
+        )?;
     }
     if before.inference.execution_provider != after.inference.execution_provider
         || before.inference.device != after.inference.device
     {
-        println!(
+        term.write_line(
             "应用加速设置后，如果新后端需要不同的运行时，gazed 会自动重启。请运行 gaze doctor --benchmark 检查实际使用的后端，确认是否回退到 CPU。"
-        );
+        )?;
     }
+    Ok(())
+}
+
+/// Rejects a value that names no camera source. Returns a warning for one that is saved but that
+/// the daemon will refuse to capture from.
+pub fn check_camera_setting(key: &str, config: &Config) -> anyhow::Result<Option<String>> {
+    let sources: Vec<&str> = match key {
+        "cameras.rgb" => config.cameras.rgb.iter().collect(),
+        "cameras.ir" => Some(config.cameras.ir.trim())
+            .filter(|source| !source.is_empty())
+            .into_iter()
+            .collect(),
+        _ => return Ok(None),
+    };
+    for source in &sources {
+        gaze_vision::camera::validate_source(source)
+            .map_err(|e| anyhow::anyhow!("`{key}` 的值无效：{e}"))?;
+    }
+    Ok(sources
+        .into_iter()
+        .find(|source| !gaze_vision::camera::is_privileged_source(source))
+        .map(|source| {
+            format!(
+                "人脸认证无法从 {source:?} 采集。请使用 /dev/video<n>、usb:VVVV:PPPP、libcamera:<name> 或 pipewiresrc target-object=<target>。"
+            )
+        }))
 }
 
 fn wrap_words(text: &str, width: usize) -> Vec<String> {
@@ -256,7 +284,7 @@ pub async fn run_config_wizard(
                 for change in changes {
                     term.write_line(&format!("  {change}"))?;
                 }
-                print_apply_notes(&original, &config);
+                print_apply_notes(&original, &config)?;
                 if !Confirm::with_theme(&theme)
                     .with_prompt("应用这些更改")
                     .default(false)
@@ -528,8 +556,17 @@ fn edit_authentication(term: &Term, theme: &dyn Theme, config: &mut Config) -> a
         .pick()?;
 
     config.auth.start_delay_ms = Input::with_theme(theme)
-        .with_prompt("启动延迟，单位毫秒（0 表示禁用）")
-        .default(config.auth.start_delay_ms)
+        .with_prompt(format!(
+            "启动延迟，单位毫秒（0 表示禁用，最多 {MAX_AUTH_DELAY_MS}）"
+        ))
+        .default(config.auth.start_delay_ms.min(MAX_AUTH_DELAY_MS))
+        .validate_with(|value: &u64| {
+            if *value <= MAX_AUTH_DELAY_MS {
+                Ok(())
+            } else {
+                Err(format!("最多允许 {MAX_AUTH_DELAY_MS} 毫秒"))
+            }
+        })
         .interact_text()?;
 
     if config.auth.start_delay_ms > 0 {
@@ -564,8 +601,17 @@ fn edit_authentication_tuning(theme: &dyn Theme, config: &mut Config) -> anyhow:
         .pick()?;
 
     config.auth.resume_grace_ms = Input::with_theme(theme)
-        .with_prompt("唤醒等待时间，单位毫秒（休眠后延迟认证）")
-        .default(config.auth.resume_grace_ms)
+        .with_prompt(format!(
+            "唤醒等待时间，单位毫秒（休眠后延迟认证，最多 {MAX_AUTH_DELAY_MS}）"
+        ))
+        .default(config.auth.resume_grace_ms.min(MAX_AUTH_DELAY_MS))
+        .validate_with(|value: &u64| {
+            if *value <= MAX_AUTH_DELAY_MS {
+                Ok(())
+            } else {
+                Err(format!("最多允许 {MAX_AUTH_DELAY_MS} 毫秒"))
+            }
+        })
         .interact_text()?;
 
     Ok(())
@@ -696,26 +742,28 @@ fn edit_camera_tuning(theme: &dyn Theme, config: &mut Config) -> anyhow::Result<
         .default(config.cameras.dark_luma_threshold)
         .interact_text()?;
 
+    edit_ir_tuning(theme, config)
+}
+
+fn edit_ir_tuning(theme: &dyn Theme, config: &mut Config) -> anyhow::Result<()> {
     if config.cameras.ir.is_empty() {
         config.cameras.emitter_enabled = false;
-        config.cameras.parallel_capture = "never".to_string();
-    } else {
-        config.cameras.emitter_enabled = Confirm::with_theme(theme)
-            .with_prompt("强制开启红外发射器（仅在无法自动开启时使用）")
-            .default(config.cameras.emitter_enabled)
-            .pick()?;
+        return Ok(());
+    }
 
-        if config.cameras.rgb.is_empty() {
-            config.cameras.parallel_capture = "never".to_string();
-        } else {
-            let capture_idx = Select::with_theme(theme)
-                .with_prompt("同时采集 RGB 与红外（更快，但部分摄像头不支持）")
-                .items(gaze_core::config::PARALLEL_CAPTURE_LABELS.as_slice())
-                .default(config.cameras.parallel_capture_index() as usize)
-                .pick()?;
-            config.cameras.parallel_capture =
-                gaze_core::config::CameraConfig::parallel_capture_from_index(capture_idx);
-        }
+    config.cameras.emitter_enabled = Confirm::with_theme(theme)
+        .with_prompt("强制开启红外发射器（仅在无法自动开启时使用）")
+        .default(config.cameras.emitter_enabled)
+        .pick()?;
+
+    if !config.cameras.rgb.is_empty() {
+        let capture_idx = Select::with_theme(theme)
+            .with_prompt("同时采集 RGB 与红外（更快，但部分摄像头不支持）")
+            .items(gaze_core::config::PARALLEL_CAPTURE_LABELS.as_slice())
+            .default(config.cameras.parallel_capture_index() as usize)
+            .pick()?;
+        config.cameras.parallel_capture =
+            gaze_core::config::CameraConfig::parallel_capture_from_index(capture_idx);
     }
 
     Ok(())
@@ -739,6 +787,69 @@ fn enroll_keyring(config: &Config, backend: gaze_security::keyring::Backend) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tuning_without_an_ir_camera_keeps_the_parallel_capture_mode() {
+        for mode in gaze_core::config::PARALLEL_CAPTURE_OPTIONS {
+            let mut config = Config::default();
+            config.cameras.parallel_capture = mode.to_string();
+            config.cameras.emitter_enabled = true;
+            edit_ir_tuning(&crate::i18n::ChineseTheme::default(), &mut config).unwrap();
+            assert_eq!(config.cameras.parallel_capture, mode);
+            assert!(!config.cameras.emitter_enabled);
+        }
+    }
+
+    #[test]
+    fn camera_settings_must_name_a_camera_source() {
+        let check = |key: &str, value: &str| {
+            check_camera_setting(key, &Config::default().with_key(key, value).unwrap())
+        };
+        for key in ["cameras.rgb", "cameras.ir"] {
+            for value in [
+                "",
+                "primary",
+                "/dev/video93",
+                "usb:046d:085e",
+                "libcamera:\\_SB_.PC00.LNK1",
+                "pipewiresrc target-object=v4l2_input.pci-0000_00_14.0",
+            ] {
+                assert_eq!(check(key, value).unwrap(), None, "{key} {value:?}");
+            }
+            for value in [
+                "banana",
+                "/dev/videoX",
+                "usb:banana",
+                "libcamera:",
+                "/dev/null",
+            ] {
+                let error = check(key, value).unwrap_err().to_string();
+                assert!(error.contains(key), "{error}");
+            }
+            assert!(
+                check(key, "/dev/v4l/by-id/usb-cam-index0")
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert_eq!(
+            check("cameras.rgb", r#"["usb:046d:081b", "primary"]"#).unwrap(),
+            None
+        );
+        assert_eq!(check("cameras.rgb", "[]").unwrap(), None);
+        assert!(check("cameras.rgb", r#"["primary", "banana"]"#).is_err());
+        assert!(check("cameras.ir", r#"["/dev/video2"]"#).is_err());
+    }
+
+    #[test]
+    fn an_unusable_camera_already_saved_does_not_block_other_settings() {
+        let mut config = Config::default();
+        config.cameras.rgb = "banana".into();
+        assert_eq!(
+            check_camera_setting("liveness.enabled", &config).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn wrap_words_breaks_only_between_words() {

@@ -51,6 +51,7 @@ const GAZE_MSG_FACE_NOT_DETECTED = "GAZE_MSG_FACE_NOT_DETECTED";
 const GAZE_MSG_FACE_TOO_DARK = "GAZE_MSG_FACE_TOO_DARK";
 const GAZE_MSG_FACE_TIMED_OUT = "GAZE_MSG_FACE_TIMED_OUT";
 const GAZE_MSG_FACE_UNAVAILABLE = "GAZE_MSG_FACE_UNAVAILABLE";
+const GAZE_MSG_KEYRING_UNAVAILABLE = "GAZE_MSG_KEYRING_UNAVAILABLE";
 const GAZE_MSG_PASSWORD_REQUIRED = "GAZE_MSG_PASSWORD_REQUIRED";
 
 const CINNAMON_PAM_SERVICES = ["polkit-1", "cinnamon"];
@@ -70,6 +71,8 @@ const bindTranslations = (metadata) => {
 const safeGettext = (str) => {
   if (!str) return str;
   const chinese = {
+    "Keyring unlock unavailable. Enter your password.": "钥匙环解锁不可用。请输入密码。",
+    "Keyring unlock unavailable. Please enter your password.": "钥匙环解锁不可用。请输入密码。",
     "Face Verified.": "人脸已验证。",
     "Face Verified. Press Enter to confirm.": "人脸已验证。按回车键确认。",
     "Face Verified. Press Enter to confirm, Esc to cancel.": "人脸已验证。按回车键确认，Esc 键取消。",
@@ -157,6 +160,7 @@ const isFaceVerifiedMessage = (text) => {
 };
 
 const INTERNAL_ERROR_MAP = new Map([
+  [GAZE_MSG_KEYRING_UNAVAILABLE, "Keyring unlock unavailable. Enter your password."],
   [
     GAZE_MSG_FACE_NOT_RECOGNIZED,
     "Face not recognized. Please enter your password.",

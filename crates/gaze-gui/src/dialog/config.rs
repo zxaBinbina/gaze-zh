@@ -5,9 +5,10 @@ use crate::i18n::{tr, tr_all, trf};
 use gaze_core::config::{
     AuthConfig, CameraConfig, CameraSources, Config, DEFAULT_RGB_CAMERA, HYBRID_POLICY_LABELS,
     INFERENCE_DEVICE_LABELS, INFERENCE_EXECUTION_PROVIDER_LABELS, InferenceConfig,
-    MAX_ENROLLMENT_FACE_SIZE_RATIO, MAX_IR_FRAME_DIMENSION, MAX_LIVENESS_MAX_SECONDS,
-    MIN_ENROLLMENT_FACE_SIZE_RATIO, MIN_LIVENESS_MAX_SECONDS, MODEL_QUALITY_LABELS,
-    PARALLEL_CAPTURE_LABELS, SECURITY_LEVEL_LABELS, START_DELAY_SCOPE_LABELS, SecurityLevel,
+    MAX_AUTH_DELAY_MS, MAX_ENROLLMENT_FACE_SIZE_RATIO, MAX_IR_FRAME_DIMENSION,
+    MAX_LIVENESS_MAX_SECONDS, MIN_ENROLLMENT_FACE_SIZE_RATIO, MIN_LIVENESS_MAX_SECONDS,
+    MODEL_QUALITY_LABELS, PARALLEL_CAPTURE_LABELS, SECURITY_LEVEL_LABELS, START_DELAY_SCOPE_LABELS,
+    SecurityLevel,
 };
 use gaze_core::dbus::{
     GazeProxy, apply_config_to_daemon, apply_config_with_keyring_to_daemon, connect_gaze,
@@ -17,6 +18,7 @@ use gaze_vision::camera::{CameraChoice, is_listed_source, source_index};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
+use tracing::warn;
 
 use futures::StreamExt;
 use std::cell::{Cell, RefCell};
@@ -456,6 +458,7 @@ pub fn show_config_dialog(
         .default_width(600)
         .default_height(700)
         .build();
+    crate::window::close_on_escape(&window);
     let loading = libadwaita::StatusPage::builder()
         .title(tr("Finding cameras…"))
         .description(tr("Settings will appear when the camera scan finishes."))
@@ -705,9 +708,11 @@ fn build_config_dialog(
     enrollment_group.set_title(tr("Enrollment"));
     page.add(&enrollment_group);
 
-    let templates_row = libadwaita::SpinRow::with_range(1.0, 50.0, 1.0);
+    let templates_row = libadwaita::SpinRow::with_range(0.0, 50.0, 1.0);
     templates_row.set_title(tr("Maximum templates"));
-    templates_row.set_subtitle(tr("Number of capture sets stored per face"));
+    templates_row.set_subtitle(tr(
+        "Number of capture sets stored per face. 0 means no limit",
+    ));
     enrollment_group.add(&templates_row);
 
     let min_face_size_ratio_row = libadwaita::SpinRow::with_range(
@@ -803,13 +808,13 @@ fn build_config_dialog(
     require_confirm_elevation_row.add_suffix(&require_confirm_elevation_switch);
     auth_group.add(&require_confirm_elevation_row);
 
-    let resume_grace_row = libadwaita::SpinRow::with_range(0.0, 10000.0, 100.0);
+    let resume_grace_row = libadwaita::SpinRow::with_range(0.0, MAX_AUTH_DELAY_MS as f64, 100.0);
     resume_grace_row.set_digits(0);
     resume_grace_row.set_title(tr("Resume grace period (ms)"));
     resume_grace_row.set_subtitle(tr("Delay face authentication on wake from suspend"));
     auth_group.add(&resume_grace_row);
 
-    let start_delay_row = libadwaita::SpinRow::with_range(0.0, 10000.0, 500.0);
+    let start_delay_row = libadwaita::SpinRow::with_range(0.0, MAX_AUTH_DELAY_MS as f64, 500.0);
     start_delay_row.set_digits(0);
     start_delay_row.set_title(tr("Start delay (ms)"));
     start_delay_row.set_subtitle(tr(
@@ -1310,34 +1315,22 @@ fn build_config_dialog(
         }
     );
 
-    inference_execution_provider_row.connect_selected_notify(glib::clone!(
-        #[strong]
-        apply_changes,
-        #[strong]
-        inference_touched,
-        #[strong]
-        is_loading,
-        move |_| {
-            if !is_loading.get() {
-                inference_touched.set(true);
+    for row in [&inference_execution_provider_row, &inference_device_row] {
+        row.connect_selected_notify(glib::clone!(
+            #[strong]
+            apply_changes,
+            #[strong]
+            inference_touched,
+            #[strong]
+            is_loading,
+            move |_| {
+                if !is_loading.get() {
+                    inference_touched.set(true);
+                }
+                apply_changes()
             }
-            apply_changes()
-        }
-    ));
-    inference_device_row.connect_selected_notify(glib::clone!(
-        #[strong]
-        apply_changes,
-        #[strong]
-        inference_touched,
-        #[strong]
-        is_loading,
-        move |_| {
-            if !is_loading.get() {
-                inference_touched.set(true);
-            }
-            apply_changes()
-        }
-    ));
+        ));
+    }
     camera_row.connect_selected_notify(glib::clone!(
         #[strong]
         apply_changes,
@@ -1659,7 +1652,7 @@ fn build_config_dialog(
                     is_authorized.set(result.is_ok());
                     update_locked_state();
                     if let Err(e) = result {
-                        tracing::warn!(error = %e, "设置授权失败");
+                        warn!(error = %e, "设置授权失败");
                         overlay.add_toast(libadwaita::Toast::new(&trf(
                             "Settings stay locked: {error}",
                             &[("error", &gaze_core::dbus::dbus_error_message(&e))],
@@ -1672,7 +1665,7 @@ fn build_config_dialog(
 
     // Unlock is only a UI hint; each write is independently authorized by the daemon.
 
-    glib::MainContext::default().spawn_local(glib::clone!(
+    let config_listener = glib::MainContext::default().spawn_local(glib::clone!(
         #[strong]
         proxy_cell,
         #[strong]
@@ -1709,6 +1702,11 @@ fn build_config_dialog(
             }
         }
     ));
+
+    window.connect_close_request(move |_| {
+        config_listener.abort();
+        glib::Propagation::Proceed
+    });
 
     load_config();
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use tracing::{error, warn};
 
 impl UserDatabase {
     pub(super) fn recode_prefix(&self) -> anyhow::Result<String> {
@@ -11,6 +12,16 @@ impl UserDatabase {
             .and_then(|n| n.to_str())
             .ok_or_else(|| anyhow::anyhow!("存储路径必须有目录名"))?;
         Ok(format!(".gaze-recode-{name}-"))
+    }
+
+    fn remove_leftover(path: &Path) {
+        if let Err(error) = Self::remove_private_dir_all(path) {
+            warn!(
+                path = %path.display(),
+                %error,
+                "无法删除残留的人脸模板；这些模板不会参与匹配，请手动移除"
+            );
+        }
     }
 
     pub(super) fn cleanup_abandoned_staging(&self) -> anyhow::Result<()> {
@@ -29,7 +40,7 @@ impl UserDatabase {
                 && uuid::Uuid::parse_str(suffix).is_ok()
                 && entry.file_type()?.is_dir()
             {
-                Self::remove_private_dir_all(&entry.path())?;
+                Self::remove_leftover(&entry.path());
                 sync_dir(parent)?;
             }
         }
@@ -43,7 +54,7 @@ impl UserDatabase {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if Self::is_abandoned_name(&name) {
-                    Self::remove_private_dir_all(&entry.path())?;
+                    Self::remove_leftover(&entry.path());
                     sync_dir(&dir)?;
                 } else if !name.starts_with(PRIVATE_PREFIX) {
                     stack.push(entry.path());
@@ -138,7 +149,7 @@ impl UserDatabase {
                 .is_some()
             {
                 self.unavailable.set(true);
-                tracing::error!(backup = %staged.0.display(), %error,
+                error!(backup = %staged.0.display(), %error,
                     "无法确认配置是否持久保存；保留两份存储并禁用认证，直到重启");
                 std::mem::forget(staged);
                 return Err(error);
@@ -148,7 +159,7 @@ impl UserDatabase {
                 .and_then(|_| sync_dir(parent));
             if let Err(rollback_error) = rollback {
                 self.unavailable.set(true);
-                tracing::error!(backup = %staged.0.display(), %error, %rollback_error,
+                error!(backup = %staged.0.display(), %error, %rollback_error,
                     "存储回滚失败；匹配和修改已禁用，直到重启");
                 // Preserve both complete copies. Never delete the backup on rollback failure.
                 std::mem::forget(staged);
@@ -159,7 +170,7 @@ impl UserDatabase {
         drop(staged);
         // Cleanup cannot turn a durable successful commit into a reported failed conversion.
         if let Err(error) = sync_dir(parent) {
-            tracing::warn!(%error, "无法同步旧存储的清理结果；启动时将重试");
+            warn!(%error, "无法同步旧存储的清理结果；启动时将重试");
         }
         Ok(changed)
     }

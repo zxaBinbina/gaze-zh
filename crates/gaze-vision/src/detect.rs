@@ -5,6 +5,7 @@ use opencv::core::Mat;
 use opencv::prelude::*;
 use ort::{session::Session, value::TensorRef};
 use std::fmt;
+use tracing::debug;
 
 use crate::inference::{InferenceRuntime, ModelFile, create_session};
 use gaze_core::config::InferenceConfig;
@@ -322,7 +323,7 @@ impl FaceDetector {
             }
         }
 
-        tracing::debug!("人脸检测完成：发现 {} 张人脸", final_bboxes.nrows());
+        debug!("人脸检测完成：发现 {} 张人脸", final_bboxes.nrows());
 
         Ok((final_bboxes, final_kpss, mat_rgb))
     }

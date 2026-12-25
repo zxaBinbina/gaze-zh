@@ -40,7 +40,7 @@ pub fn enroll(username: &str, config: &Config, backend: Backend) -> anyhow::Resu
         dialoguer::Password::with_theme(&crate::i18n::ChineseTheme::default())
             .with_prompt(format!("{} 密码", backend.name()))
             .with_confirmation(
-                format!("Confirm {} password", backend.name()),
+                format!("确认 {} 密码", backend.name()),
                 "两次输入的密码不一致",
             )
             .interact()?,

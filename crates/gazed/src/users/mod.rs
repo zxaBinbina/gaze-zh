@@ -3,6 +3,7 @@
 
 use gaze_vision::face::Spectrum;
 use ndarray::Array1;
+use tracing::warn;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ use crate::crypto::{self, EmbeddingCipher};
 mod owner;
 mod recode;
 
-pub use owner::OwnerCheck;
+pub use owner::{LocalAccounts, OwnerCheck};
 
 type FaceMap = HashMap<String, HashMap<String, (Array1<f32>, Spectrum)>>;
 pub type FaceScore = (String, f32, f32, bool, u32);
@@ -59,7 +60,7 @@ impl Drop for StagingDir {
         if let Err(error) = fs::remove_dir_all(&self.0)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(path = %self.0.display(), %error, "无法清理私有暂存目录");
+            warn!(path = %self.0.display(), %error, "无法清理私有暂存目录");
         }
     }
 }
@@ -251,7 +252,7 @@ impl UserDatabase {
         sync_dir(parent)?;
         // The durable rename revoked it. Cleanup is best effort and can resume at startup.
         if let Err(error) = Self::remove_private_dir_all(&retired) {
-            tracing::warn!(path = %retired.display(), %error, "停用的模板等待清理");
+            warn!(path = %retired.display(), %error, "停用的模板等待清理");
         }
         sync_dir(parent)
     }
@@ -609,7 +610,7 @@ impl UserDatabase {
                     let embed = match self.read_embedding(&path) {
                         Ok(embed) => embed,
                         Err(error) => {
-                            tracing::warn!(path = %path.display(), %error, "忽略无法读取的模板；该模板将不参与匹配");
+                            warn!(path = %path.display(), %error, "忽略无法读取的模板；该模板将不参与匹配");
                             continue;
                         }
                     };
@@ -627,7 +628,7 @@ impl UserDatabase {
             }
         }
         if stale_count > 0 {
-            tracing::warn!(
+            warn!(
                 username,
                 face = face_name,
                 stale = stale_count,
@@ -1265,6 +1266,44 @@ mod tests {
         db.add_template("alice", "work", "2", rgb_embeds(vec![embedding(&[0.5])]))
             .unwrap();
         assert_eq!(db.get_user_embeddings("alice").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_undeletable_leftover_neither_blocks_startup_nor_loads() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("users");
+        let base = base.to_str().unwrap();
+        let mut db = UserDatabase::new(base, 4).unwrap();
+        db.add_template("alice", "work", "1", rgb_embeds(vec![embedding(&[1.0])]))
+            .unwrap();
+        let file = db.collect_bin_files().unwrap().pop().unwrap();
+        let id = uuid::Uuid::new_v4();
+        let leftovers = [
+            temp.path().join(format!(".gaze-recode-users-{id}/bob")),
+            temp.path().join(format!("users/.gaze-deleted-{id}/work")),
+            temp.path()
+                .join(format!("users/alice/.gaze-deleted-{id}/1")),
+            temp.path()
+                .join(format!("users/alice/work/.gaze-deleted-{id}/2")),
+        ];
+        for dir in &leftovers {
+            fs::create_dir_all(dir).unwrap();
+            fs::copy(&file, dir.join("stray_rgb.bin")).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+
+        let db = UserDatabase::new(base, 4).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(leftovers.iter().all(|dir| dir.exists()));
+        }
+        assert_eq!(db.collect_bin_files().unwrap(), vec![file]);
+        assert_eq!(db.users.keys().collect::<Vec<_>>(), ["alice"]);
+        assert_eq!(db.get_user_embeddings("alice").unwrap().len(), 1);
+        assert_eq!(db.list_template_ids("alice", "work").unwrap(), ["1"]);
+
+        for dir in leftovers.iter().filter(|dir| dir.exists()) {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     #[test]

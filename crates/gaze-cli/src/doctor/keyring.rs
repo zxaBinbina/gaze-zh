@@ -130,7 +130,16 @@ pub(super) fn gdm_face_stack_passes_the_token(contents: &str) -> bool {
                 if deny.1 != "requisite" || deny.2 != "pam_deny.so" {
                     return false;
                 }
-                &after_gaze[1..]
+                match after_gaze.get(1) {
+                    Some(entry)
+                        if entry.1 == "required"
+                            && entry.2 == "pam_faillock.so"
+                            && faillock_mode(entry.3, "authsucc") =>
+                    {
+                        &after_gaze[2..]
+                    }
+                    _ => &after_gaze[1..],
+                }
             } else if control.split_ascii_whitespace().eq([
                 "[success=2",
                 "auth_err=ignore",
@@ -285,6 +294,29 @@ pub(super) fn report_keyring_off(report: &mut Report, oo7_stays_locked_at_face_l
     }
 }
 
+fn counts_rejected_faces(contents: &str) -> bool {
+    contents.lines().filter_map(pam_entry).any(|entry| {
+        entry.0 == "auth"
+            && entry.2 == "pam_faillock.so"
+            && entry.3.split_ascii_whitespace().any(|o| o == "authfail")
+    })
+}
+
+pub(super) fn check_face_lockout(report: &mut Report) {
+    let path = format!("/etc/pam.d/{GDM_FACE_PAM_SERVICE}");
+    if read_pam_service(&path).is_some_and(|contents| counts_rejected_faces(&contents)) {
+        report.warning(
+            "人脸认证锁定",
+            format!(
+                "{path} 将人脸认证失败计入 pam_faillock，因此摄像头前的其他人可能使您的正确密码也被锁定"
+            ),
+            format!(
+                "此编辑过的文件在升级时被保留。请用软件包提供的认证栈替换（查看 {path}.rpmnew、.pacnew 或 .dpkg-dist），或删除其中的 `pam_faillock.so authfail` 行，并将 pam_gaze.so 的控制规则改为 `[success=1 default=ignore]`。"
+            ),
+        );
+    }
+}
+
 pub(super) fn check_keyring(report: &mut Report, username: &str, config: Option<&Config>) {
     let Some(config) = config else {
         return;
@@ -342,7 +374,7 @@ pub(super) fn check_keyring(report: &mut Report, username: &str, config: Option<
                     "/etc/pam.d/{GDM_FACE_PAM_SERVICE} 缺少软件包提供的密钥环令牌传递和会话钩子"
                 ),
                 format!(
-                    "升级时会保留此文件。请用软件包中的配置替换（查找 /etc/pam.d/{GDM_FACE_PAM_SERVICE}.rpmnew、.pacnew 或 .dpkg-dist），或恢复 faillock 的 preauth/authfail/authsucc 检查。Gaze 使用 `[success=2 auth_err=ignore default=1]`，随后依次为 `auth [default=die] pam_faillock.so authfail`、`auth requisite pam_deny.so`、`auth required pam_faillock.so authsucc`、`-auth optional pam_gnome_keyring.so use_authtok` 和 `-auth optional pam_oo7.so`，以及 `-session optional pam_gnome_keyring.so auto_start` 和 `-session optional pam_oo7.so auto_start`。"
+                    "此文件在升级时会被保留。请用软件包提供的认证栈替换（查看 /etc/pam.d/{GDM_FACE_PAM_SERVICE}.rpmnew、.pacnew 或 .dpkg-dist），或还原软件包的认证规则。Gaze 使用 `auth requisite pam_faillock.so preauth`、`auth [success=1 default=ignore] pam_gaze.so`、`auth requisite pam_deny.so`、`auth required pam_faillock.so authsucc`，随后为 `-auth optional pam_gnome_keyring.so use_authtok`、`-auth optional pam_oo7.so`、`-session optional pam_gnome_keyring.so auto_start` 和 `-session optional pam_oo7.so auto_start`。"
                 ),
             );
             return;
@@ -734,6 +766,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_that_counts_rejected_faces_is_recognized() {
+        for template in ["gdm-face", "gdm-face.arch", "gdm-face.deb", "gdm-face.suse"] {
+            let path =
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/pam/").to_string() + template;
+            let contents = std::fs::read_to_string(&path).expect(template);
+            assert!(contents.contains("pam_faillock.so preauth"), "{template}");
+            assert!(!counts_rejected_faces(&contents), "{template}");
+        }
+        assert!(counts_rejected_faces(
+            "auth [default=die] /usr/lib/security/pam_faillock.so authfail deny=3"
+        ));
+        assert!(!counts_rejected_faces(
+            "# auth [default=die] pam_faillock.so authfail"
+        ));
+    }
+
+    #[test]
     fn faillock_handoffs_require_the_correct_jumps_and_gates() {
         let valid = "auth [success=2 auth_err=ignore default=1] /usr/lib/security/pam_gaze.so\n\
             auth [default=die] pam_faillock.so authfail deny=3\n\
@@ -783,6 +832,14 @@ mod tests {
         assert!(gdm_face_stack_passes_the_token(valid));
         assert!(gdm_face_stack_passes_the_token(
             &valid.replace("auth required pam_permit.so\n", "")
+        ));
+        let clears_failures = valid.replace(
+            "auth required pam_permit.so\n",
+            "auth required pam_faillock.so authsucc\nauth required pam_permit.so\n",
+        );
+        assert!(gdm_face_stack_passes_the_token(&clears_failures));
+        assert!(!gdm_face_stack_passes_the_token(
+            &clears_failures.replace("authsucc", "authfail")
         ));
         for broken in [
             valid.replace(

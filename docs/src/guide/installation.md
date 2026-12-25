@@ -98,3 +98,9 @@ GUI 通过 `gaze-gui` 启动。录入人脸、修改配置会请求管理员授�
 ## Nix 和源码构建
 
 本仓库的 Nix 软件包也使用 `gaze-zh` 前缀，原有 flake 属性名与 `services.gaze` 配置入口保持兼容。源码构建、PAM 依赖边界和测试流程参见 [开发指南](/guide/development)。
+
+## 0.7.0 的服务管理
+
+本版保留中文独立包名，并同步上游 dinit 支持。软件包按当前初始化系统接入 `gazed`；dinit 服务文件位于 `/usr/lib/dinit.d/gazed`，日志位于 `/var/log/gazed.log`。使用 dinit 时可运行 `sudo dinitctl --system restart gazed` 应用文件配置，使用 systemd 时运行 `sudo systemctl restart gazed`。`gaze doctor` 会根据当前系统给出对应命令。
+
+模板密钥不可用或配置无效时，后台服务保持停止，修正原因后再重启。升级后请运行 `gaze doctor` 检查当前摄像头与桌面认证入口。

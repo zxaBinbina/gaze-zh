@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Gundu Labs
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Template for the source RPM consumed by Copr. `just srpm` fills the ${...} placeholders, so
-# version, ONNX Runtime release, and scriptlet bodies share one source with the nfpm packages.
+# `just srpm` fills the ${...} placeholders, so version, ONNX Runtime release, and scriptlet
+# bodies share one source with the nfpm packages.
 %global ort_version ${ORT_VERSION}
 %global ort_libdir %{_libdir}/%{name}
 %global extension_uuid gaze@gundulabs.com
@@ -222,7 +222,9 @@ install -Dpm 0755 target/release/gaze %{buildroot}%{_bindir}/gaze
 install -Dpm 0644 packaging/config/config.toml %{buildroot}%{_sysconfdir}/gaze/config.toml
 install -Dpm 0644 packaging/config/com.gundulabs.Gaze.conf %{buildroot}%{_sysconfdir}/dbus-1/system.d/com.gundulabs.Gaze.conf
 install -Dpm 0644 packaging/config/com.gundulabs.gaze.policy %{buildroot}%{_datadir}/polkit-1/actions/com.gundulabs.gaze.policy
-install -Dpm 0644 packaging/config/gazed.service %{buildroot}%{_unitdir}/gazed.service
+install -Dpm 0644 packaging/systemd/gazed.service %{buildroot}%{_unitdir}/gazed.service
+install -Dpm 0644 packaging/dinit/gazed %{buildroot}%{_prefix}/lib/dinit.d/gazed
+install -Dpm 0755 packaging/dinit/gazed-dinit.sh %{buildroot}%{_prefix}/lib/gaze/gazed-dinit
 install -Dpm 0755 target/release/libpam_gaze.so %{buildroot}%{_libdir}/security/pam_gaze.so
 ln -s pam_gaze.so %{buildroot}%{_libdir}/security/pam_gaze_grosshack.so
 
@@ -289,14 +291,7 @@ ${SCRIPTLET_MAIN_POST}
 
 %preun
 %systemd_preun gazed.service
-%if 0%{?suse_version}
-# Remove enabled modules before definitions disappear on erase.
-# Upgrades must preserve the user's PAM mode.
-if [ "$1" -eq 0 ] && command -v pam-config >/dev/null 2>&1; then
-	pam-config -d --gaze >/dev/null 2>&1 || true
-	pam-config -d --gaze_grosshack >/dev/null 2>&1 || true
-fi
-%endif
+${SCRIPTLET_MAIN_PREUN}
 
 %postun
 %systemd_postun gazed.service
@@ -350,6 +345,10 @@ ${SCRIPTLET_HYPRLOCK_POSTUN}
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/com.gundulabs.Gaze.conf
 %{_datadir}/polkit-1/actions/com.gundulabs.gaze.policy
 %{_unitdir}/gazed.service
+%dir %{_prefix}/lib/dinit.d
+%{_prefix}/lib/dinit.d/gazed
+%dir %{_prefix}/lib/gaze
+%{_prefix}/lib/gaze/gazed-dinit
 %{_libdir}/security/pam_gaze.so
 %{_libdir}/security/pam_gaze_grosshack.so
 %if 0%{?suse_version}

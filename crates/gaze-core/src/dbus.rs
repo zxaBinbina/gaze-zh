@@ -6,7 +6,9 @@ use crate::config::{
     AuthConfig, CameraConfig, CameraSources, Config, EnrollmentConfig, InferenceConfig,
     LivenessConfig, SecurityLevel,
 };
+use crate::init::InitSystem;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 use zbus::proxy;
 use zbus::{OwnedVariant, Type, Variant};
 
@@ -408,6 +410,7 @@ pub const GAZE_MSG_FACE_NOT_DETECTED: &str = "GAZE_MSG_FACE_NOT_DETECTED";
 pub const GAZE_MSG_FACE_TOO_DARK: &str = "GAZE_MSG_FACE_TOO_DARK";
 pub const GAZE_MSG_FACE_TIMED_OUT: &str = "GAZE_MSG_FACE_TIMED_OUT";
 pub const GAZE_MSG_FACE_UNAVAILABLE: &str = "GAZE_MSG_FACE_UNAVAILABLE";
+pub const GAZE_MSG_KEYRING_UNAVAILABLE: &str = "GAZE_MSG_KEYRING_UNAVAILABLE";
 pub const GAZE_MSG_PASSWORD_REQUIRED: &str = "GAZE_MSG_PASSWORD_REQUIRED";
 // Keep the upstream refusal text for compatibility with mixed-version clients.
 pub const FACE_BARRED_FOR_ADMIN_PROMPT: &str =
@@ -493,21 +496,25 @@ impl DaemonState {
 }
 
 impl DaemonState {
-    pub fn problem_and_fix(self) -> (&'static str, &'static str) {
+    pub fn problem_and_fix(self, init: InitSystem) -> (&'static str, String) {
         match self {
             Self::Starting => (
                 "gazed 正在启动，尚未连接总线（首次启动会下载人脸模型）",
-                "请稍后重试；运行 `journalctl -u gazed -f` 查看进度。",
+                format!("请稍后重试；运行 `{}` 查看进度。", init.follow_logs()),
             ),
             Self::Failed => (
                 "gazed 因错误停止",
-                "运行 `journalctl -u gazed -n 50` 查看原因，再运行 `sudo systemctl restart gazed`。",
+                format!(
+                    "运行 `{}` 查看原因，再运行 `{}`。",
+                    init.logs(50),
+                    init.restart()
+                ),
             ),
-            Self::Disabled => ("gazed 已禁用", "运行 `sudo systemctl enable --now gazed`。"),
-            Self::Stopped => ("gazed 未运行", "运行 `sudo systemctl start gazed`。"),
+            Self::Disabled => ("gazed 已禁用", format!("请运行 `{}`。", init.enable_now())),
+            Self::Stopped => ("gazed 未运行", format!("请运行 `{}`。", init.start())),
             Self::NotInstalled => (
                 "尚未安装 gazed 服务",
-                "安装适用于当前发行版的 gaze 软件包。",
+                "安装适用于当前发行版的 gaze 软件包。".to_string(),
             ),
         }
     }
@@ -520,19 +527,23 @@ pub async fn daemon_unavailable_hint(connection: &zbus::Connection) -> (String, 
             crate::cpu::UNSUPPORTED_CPU_FIX.to_string(),
         );
     }
+    let init = InitSystem::detect();
     match gazed_unit_state_on(connection).await {
         Ok(state) => {
-            let (problem, fix) = state.problem_and_fix();
-            (problem.to_string(), fix.to_string())
+            let (problem, fix) = state.problem_and_fix(init);
+            (problem.to_string(), fix)
         }
         Err(_) => (
             "gazed 未连接系统总线".to_string(),
-            "运行 `sudo systemctl start gazed`，再运行 `gaze doctor`。".to_string(),
+            format!("请运行 `{}`，再运行 `gaze doctor`。", init.start()),
         ),
     }
 }
 
 pub async fn gazed_unit_state_on(connection: &zbus::Connection) -> anyhow::Result<DaemonState> {
+    if InitSystem::detect() == InitSystem::Dinit {
+        return Ok(crate::init::dinit_gazed_state());
+    }
     let manager = zbus::Proxy::new(
         connection,
         "org.freedesktop.systemd1",
@@ -614,7 +625,7 @@ pub fn benchmark_from_reply(
     let expected = <Vec<BenchmarkResult> as Type>::SIGNATURE;
     let actual = body.signature();
     if actual != expected {
-        tracing::warn!(
+        warn!(
             %actual,
             %expected,
             "守护进程的性能测试数据格式与此版本不匹配；请重启 gazed"
@@ -654,7 +665,7 @@ pub fn config_from_property(raw: OwnedVariant) -> anyhow::Result<Option<Config>>
     let expected = <DbusConfig as Type>::SIGNATURE;
     let actual = raw.value_signature();
     if actual != expected {
-        tracing::warn!(
+        warn!(
             %actual,
             %expected,
             "守护进程的配置格式与此版本不匹配；请重启 gazed"
@@ -686,9 +697,25 @@ pub fn config_from_toml(text: &str) -> anyhow::Result<Config> {
 pub async fn load_config_from_daemon(proxy: &GazeProxy<'_>) -> anyhow::Result<Config> {
     try_load_config_from_daemon(proxy).await?.ok_or_else(|| {
         anyhow::anyhow!(
-            "正在运行的守护进程版本较旧，发送的配置格式无法被此版本读取。请使用 `systemctl restart gazed` 重启。"
+            "正在运行的守护进程版本较旧，发送的配置格式无法被此版本读取。请使用 `{}` 重启。",
+            InitSystem::detect().restart()
         )
     })
+}
+
+/// Returns the camera settings including the fallbacks, which the `Config` property cannot carry.
+pub async fn load_cameras_from_daemon(proxy: &GazeProxy<'_>) -> anyhow::Result<CameraConfig> {
+    match proxy.config_toml().await {
+        Ok(text) => Ok(config_from_toml(&text)?.cameras),
+        Err(error) if dbus_is_unknown_method(&error) => {
+            let mut cameras = load_config_from_daemon(proxy).await?.cameras;
+            if let Ok(local) = Config::load() {
+                cameras.inherit_fallback(&local.cameras);
+            }
+            Ok(cameras)
+        }
+        Err(error) => Err(anyhow::Error::new(error).context("读取配置失败")),
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -770,12 +797,34 @@ pub async fn apply_config_with_keyring_to_daemon(
     proxy: &GazeProxy<'_>,
     config: &Config,
 ) -> anyhow::Result<()> {
-    apply_ir_frame_size_to_daemon(proxy, config).await?;
+    config.cameras.validate()?;
     let unlock_gnome_keyring = config.storage.unlock_gnome_keyring;
     let unlock_kwallet = config.storage.unlock_kwallet;
-    let config = OwnedVariant::try_from(DbusConfig::from(config.clone()))?;
+    let (width, height) = config.cameras.ir_frame_size().unwrap_or((0, 0));
+    let wire = OwnedVariant::try_from(DbusConfig::from(config.clone()))?;
     match proxy
-        .set_config_with_wallets(config.try_clone()?, unlock_gnome_keyring, unlock_kwallet)
+        .set_config_with_ir_frame_size(
+            wire.try_clone()?,
+            unlock_gnome_keyring,
+            unlock_kwallet,
+            width,
+            height,
+        )
+        .await
+    {
+        Ok(()) => return Ok(()),
+        Err(error) if dbus_is_unknown_method(&error) => {}
+        Err(error) => {
+            return Err(anyhow::anyhow!(
+                "gazed 未应用配置：{}",
+                dbus_error_message(&error)
+            ));
+        }
+    }
+
+    apply_ir_frame_size_to_daemon(proxy, config).await?;
+    match proxy
+        .set_config_with_wallets(wire.try_clone()?, unlock_gnome_keyring, unlock_kwallet)
         .await
     {
         Ok(()) => return Ok(()),
@@ -788,7 +837,7 @@ pub async fn apply_config_with_keyring_to_daemon(
         }
     }
     proxy
-        .set_config_with_keyring(config, unlock_gnome_keyring)
+        .set_config_with_keyring(wire, unlock_gnome_keyring)
         .await
         .map_err(|e| anyhow::anyhow!("gazed 未应用配置：{}", dbus_error_message(&e)))
 }
@@ -1015,6 +1064,7 @@ pub trait Gaze {
     async fn kwallet_enabled(&self) -> zbus::Result<bool>;
     async fn ir_frame_size(&self) -> zbus::Result<(u32, u32)>;
     async fn config_toml(&self) -> zbus::Result<String>;
+    async fn verify_timeout_ms(&self) -> zbus::Result<u32>;
 
     #[zbus(allow_interactive_auth)]
     async fn set_ir_frame_size(&self, width: u32, height: u32) -> zbus::Result<()>;
@@ -1026,6 +1076,16 @@ pub trait Gaze {
         config: OwnedVariant,
         unlock_gnome_keyring: bool,
         unlock_kwallet: bool,
+    ) -> zbus::Result<()>;
+
+    #[zbus(allow_interactive_auth)]
+    async fn set_config_with_ir_frame_size(
+        &self,
+        config: OwnedVariant,
+        unlock_gnome_keyring: bool,
+        unlock_kwallet: bool,
+        width: u32,
+        height: u32,
     ) -> zbus::Result<()>;
 
     async fn enroll_start(&self, face_name: &str) -> zbus::Result<()>;
@@ -1199,6 +1259,142 @@ mod tests {
         assert!(trusted_gaze_proxy_on(&client).await.is_err());
     }
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum FakeWrite {
+        Accept,
+        Refuse,
+        Unknown,
+    }
+
+    struct FakeDaemon {
+        combined_write: FakeWrite,
+        toml: Option<String>,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[zbus::interface(name = "com.gundulabs.Gaze")]
+    impl FakeDaemon {
+        async fn set_config_with_ir_frame_size(
+            &self,
+            _config: OwnedVariant,
+            _unlock_gnome_keyring: bool,
+            _unlock_kwallet: bool,
+            width: u32,
+            height: u32,
+        ) -> zbus::fdo::Result<()> {
+            if self.combined_write == FakeWrite::Unknown {
+                return Err(zbus::fdo::Error::UnknownMethod("older daemon".into()));
+            }
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("combined {width}x{height}"));
+            if self.combined_write == FakeWrite::Refuse {
+                return Err(zbus::fdo::Error::AccessDenied("refused".into()));
+            }
+            Ok(())
+        }
+
+        async fn set_ir_frame_size(&self, width: u32, height: u32) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("size {width}x{height}"));
+        }
+
+        async fn set_config_with_wallets(
+            &self,
+            _config: OwnedVariant,
+            _unlock_gnome_keyring: bool,
+            _unlock_kwallet: bool,
+        ) {
+            self.calls.lock().unwrap().push("wallets".into());
+        }
+
+        async fn config_toml(&self) -> zbus::fdo::Result<String> {
+            self.toml
+                .clone()
+                .ok_or_else(|| zbus::fdo::Error::UnknownMethod("older daemon".into()))
+        }
+
+        #[zbus(property)]
+        async fn config(&self) -> DbusConfig {
+            let mut config = Config::default();
+            config.cameras.rgb = "/dev/video7".into();
+            config.into()
+        }
+    }
+
+    async fn fake_daemon(
+        bus: &TestBus,
+        daemon: FakeDaemon,
+    ) -> (zbus::Connection, GazeProxy<'static>) {
+        let server = zbus::connection::Builder::address(bus.address.as_str())
+            .serve_at("/com/gundulabs/Gaze", daemon)
+            .name("com.gundulabs.Gaze")
+            .build()
+            .await
+            .unwrap();
+        let client = zbus::connection::Builder::address(bus.address.as_str())
+            .build()
+            .await
+            .unwrap();
+        let proxy = GazeProxy::new(&client).await.unwrap();
+        (server, proxy)
+    }
+
+    #[tokio::test]
+    async fn a_settings_write_is_one_request_unless_the_daemon_is_older() {
+        for (combined_write, accepted, expected) in [
+            (FakeWrite::Accept, true, vec!["combined 340x340"]),
+            (FakeWrite::Refuse, false, vec!["combined 340x340"]),
+            (FakeWrite::Unknown, true, vec!["size 340x340", "wallets"]),
+        ] {
+            let Some(bus) = TestBus::new() else { return };
+            let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let daemon = FakeDaemon {
+                combined_write,
+                toml: None,
+                calls: calls.clone(),
+            };
+            let (_server, proxy) = fake_daemon(&bus, daemon).await;
+            let mut config = Config::default();
+            config.cameras.set_ir_frame_size(Some((340, 340)));
+            let result = apply_config_with_keyring_to_daemon(&proxy, &config).await;
+            assert_eq!(result.is_ok(), accepted, "{result:?}");
+            assert_eq!(*calls.lock().unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn camera_fallbacks_are_read_from_the_daemon() {
+        let mut config = Config::default();
+        config.cameras.fallback = vec![crate::config::CameraSystem {
+            rgb: "usb:045e:0991".into(),
+            ir: String::new(),
+            ir_frame_width: None,
+            ir_frame_height: None,
+            emitter_enabled: false,
+            ir_source_marker: None,
+            ir_source_driver: None,
+        }];
+        for (toml, systems) in [(Some(config.to_toml().unwrap()), Some(2)), (None, None)] {
+            let Some(bus) = TestBus::new() else { return };
+            let current = toml.is_some();
+            let daemon = FakeDaemon {
+                combined_write: FakeWrite::Accept,
+                toml,
+                calls: Default::default(),
+            };
+            let (_server, proxy) = fake_daemon(&bus, daemon).await;
+            let cameras = load_cameras_from_daemon(&proxy).await.unwrap();
+            if let Some(systems) = systems {
+                assert_eq!(cameras.systems().len(), systems);
+            }
+            assert_eq!(cameras.rgb == "/dev/video7".into(), !current);
+        }
+    }
+
     #[tokio::test]
     async fn system_bus_address_ignores_caller_environment() {
         if std::env::var_os("GAZE_TEST_SYSTEM_BUS_OVERRIDE").is_some() {
@@ -1327,7 +1523,7 @@ mod tests {
 
     fn benchmark_result(requested_device: &str, fallback_reason: &str) -> BenchmarkResult {
         BenchmarkResult {
-            component: "Face detector".to_string(),
+            component: "人脸检测器".to_string(),
             execution_provider: "cpu".to_string(),
             device: "cpu".to_string(),
             requested_execution_provider: "cpu".to_string(),
@@ -1354,7 +1550,7 @@ mod tests {
     #[test]
     fn older_daemon_benchmark_layout_is_reported_not_decoded() {
         let old = vec![OldBenchmarkResult {
-            component: "Face detector".to_string(),
+            component: "人脸检测器".to_string(),
             mean_ms: 1.0,
             p95_ms: 2.0,
             min_ms: 0.5,

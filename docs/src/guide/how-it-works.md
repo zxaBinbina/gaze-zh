@@ -5,7 +5,7 @@
 
 This page explains how Gaze's facial authentication pipeline works. You do not need it to use Gaze, but it can help make sense of its behavior.
 
-## Security & Liveness
+## Security & liveness
 
 Gaze provides facial authentication with local liveness anti-spoofing and support for infrared (IR) cameras.
 
@@ -24,16 +24,17 @@ enabled as a fallback.
 
 ## Authentication pipeline
 
-```text
-Camera frame -> Face detection (SCRFD) -> Face alignment -> Embedding (ArcFace: MobileFaceNet by default, ResNet50 at high/maximum security) -> Similarity match -> Liveness check (MiniFASNet-V2 / eye-motion on IR)
+```mermaid
+flowchart LR
+  camera["Camera<br>RGB or IR"] --> detect["Detection<br>SCRFD"] --> align[Alignment] --> embed["Embedding<br>ArcFace"] --> match[Match] --> live["Liveness<br>MiniFASNet-V2"]
 ```
 
 At a high level, authentication works as follows:
 
 1. Gaze captures a frame from your configured GStreamer camera source.
-2. The detector locates a face and its landmarks.
+2. The SCRFD detector locates a face and its landmarks.
 3. Gaze aligns the face to a standard input shape.
-4. The recognition model converts the face into an embedding vector.
+4. The ArcFace recognition model converts the face into an embedding vector. It uses MobileFaceNet by default and ResNet50 at the `high` and `maximum` security levels.
 5. Gaze compares the embedding with your enrolled profiles. If both RGB and IR cameras are active, it combines their results according to the configured hybrid policy. Depending on that policy, either or both cameras must match, or Gaze can fall back to IR when the scene is dark.
 6. If liveness checks are enabled, MiniFASNet-V2 checks the face crop for spoofing. On the IR camera path, Gaze instead checks for eye movement across frames, plus the FLIR IR anti-spoof model when `liveness.ir_model` is on.
 
@@ -156,8 +157,10 @@ entirely is still bounded.
 | No usable frame | 8 s | the last frame that produced an embedding | Attempt ends. Bounds a face that stays badly framed. |
 | Serial RGB budget | 4 s | the RGB phase start | RGB hands the camera to IR even without a match. Only when IR also runs and capture is serial. Under `or`, RGB hands over right after warm-up if it has only seen dark frames. |
 | Frame budget | `liveness.max_seconds` x camera fps, minimum 6 frames (default 2.0 s, so 60 frames at 30 fps) | frames counted only while a usable face is in view, per spectrum | Attempt ends. Logged as `frame budget spent`. |
+| PAM setup | 5 s | connecting to the daemon | PAM stops waiting for a daemon that is running but not answering, and moves on to your password without scanning. |
 | PAM backstop | 12 s plus the start delay | the PAM prompt | PAM stops waiting. "Face authentication timed out". |
 | Client backstop | 20 s | the DBus call | The CLI or GUI stops waiting on the daemon. |
+| PAM release | 2 s | the end of the scan | PAM stops waiting for the daemon to confirm it gave the camera back. |
 | Claim | 5 min | the claim | An unreleased claim is reclaimed. |
 
 The deadlines nest deliberately: every daemon deadline fires before the PAM backstop, and the
@@ -202,11 +205,11 @@ Only a face that was actually judged returns `PAM_AUTH_ERR`. Every other ending 
 failed an attempt, so a dark room or a camera in use by another program does not count against
 you. A run that ends on a hardware error is reported the same way.
 
-The KDE lock screen's biometric slots (`kde-fingerprint`, `kde-smartcard`) are the exception.
+The KDE lock screen's biometric slots (`kde-fingerprint`, `kde-smartcard`, `kde-face`) are the exception.
 KScreenLocker stops calling a slot for the rest of the lock once it answers
 `PAM_AUTHINFO_UNAVAIL`, so there a dark room, no face or a spent budget returns `PAM_AUTH_ERR`
 and the slot stays armed. A daemon that cannot be reached or refuses the camera still returns
-`PAM_AUTHINFO_UNAVAIL`. Gaze wires these slots so a failure never reaches
+`PAM_AUTHINFO_UNAVAIL`. Gaze wires the first two slots so a failure never reaches
 `pam_faillock authfail`, so nothing is counted.
 
 ## Reading it in the logs
@@ -226,9 +229,16 @@ deadlines above:
 | `VerifyStart: giving up after 8s without a usable frame` | The no-usable deadline. |
 | `VerifyStart: frame budget spent` | The frame budget. `matched=true` on the same line means the face matched but liveness did not pass. |
 
+The PAM setup deadline is logged by the program that asked for authentication, not by `gazed`,
+as `pam_gaze: gazed did not answer within 5s, skipping face authentication`. Find it with
+`journalctl -b | grep pam_gaze`.
+
 ## Why multiple captures help
 
-Each enrollment stores multiple samples across slightly different angles.
+Each enrollment stores multiple samples across slightly different angles. IR samples
+wait for the camera's exposure to settle first, since many IR cameras overshoot when
+their stream starts: the brightness of lit frames has to hold within 10% for 400 ms,
+or 2 seconds have to pass since the first lit frame.
 
 That makes authentication more robust for:
 

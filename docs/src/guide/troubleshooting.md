@@ -51,9 +51,18 @@ journalctl -u gazed -n 200 --no-pager
 
 That command shows the most recent daemon log messages.
 
+Temporary problems, such as no network while the models download, are retried every five
+seconds. Problems that only you can fix stop the daemon with exit status 77 instead, and
+it stays stopped until you start it again:
+
+- `cannot load /etc/gaze/config.toml` means the file is not valid. The log names the line.
+- A template encryption or TPM key error is covered in the next two sections.
+
+After the fix, run `sudo systemctl restart gazed`. Password login works throughout.
+
 ### Daemon exits when template encryption is enabled
 
-If `gazed` refuses to start and the logs show a message like *"template encryption is enabled ([storage] encrypt_templates) but no usable TPM is available"*, the daemon is failing closed on purpose. Encryption is enabled by default for new or omitted storage settings; it will not silently store biometric data unencrypted. Stores enrolled before an upgrade on machines without a TPM are kept working automatically, so this only affects new installations or an explicit `encrypt_templates = true`. systemd does not restart the daemon after this exit.
+If `gazed` refuses to start and the logs show a message like *"template encryption is enabled ([storage] encrypt_templates) but this machine has no TPM"* or *"but its TPM-sealed key is not available"*, the daemon is failing closed on purpose. Encryption is enabled by default for new or omitted storage settings; it will not silently store biometric data unencrypted. Stores enrolled before an upgrade on machines without a TPM are kept working automatically, so this only affects new installations or an explicit `encrypt_templates = true`. The daemon is not restarted automatically when the TPM is missing, the key files are damaged, or the TPM rejects the key. A TPM that is present but busy is retried.
 
 ```bash
 journalctl -u gazed -n 50 --no-pager
@@ -381,6 +390,11 @@ widescreen (16:9) camera, re-enroll your faces once: older releases stretched
 widescreen frames to 4:3, so templates enrolled before the fix will not match
 undistorted frames as well as freshly enrolled ones.
 
+If `gaze test --verbose` shows a high RGB score but a low IR score for a face
+enrolled with both cameras, re-enroll that face once. Gaze 0.6.2 and earlier could
+save IR captures taken while the IR camera's exposure was still settling, and those
+templates match properly exposed frames poorly.
+
 ### `gaze test` shows a passing score but still fails
 
 A face that clears the similarity threshold is only half the decision: the
@@ -431,6 +445,23 @@ rgb = ""
 ir = "/dev/video2"
 emitter_enabled = true
 ```
+
+### IR emitter never lights and auth gives up on dark frames
+
+If the emitter never flashes and `journalctl -u gazed -b` logs
+`uses pixel format MJPG, not GREY` followed by `giving up after 1000ms of dark
+frames`, `ir` points at the color camera instead of the IR camera. Webcams with
+both sensors usually expose them as separate nodes, and only the IR node offers
+the greyscale `GREY` format:
+
+```bash
+for node in /dev/video*; do echo "$node"; v4l2-ctl -d "$node" --list-formats; done
+```
+
+`gaze doctor` warns about this as `delivers MJPG, YUYV but no greyscale format`.
+Point `ir` at the node that lists `GREY` (or its PipeWire source, which
+`gaze config` offers), restart `gazed`, and re-enroll your faces, since IR
+templates captured through the wrong node came from the color camera.
 
 ### Auth fails on a 2-in-1 in tablet mode
 
@@ -685,7 +716,7 @@ To restore mail service before updating, disable Gaze in the shared stack with
 
 ### Gaze's own settings ask for a password instead of your face
 
-This is expected. The **Unlock** button in the GUI, face enrollment, and the GDM login switch in the GNOME extension all open a Gaze admin prompt, and `gazed` refuses face authentication for it. The prompt reads "Changing Gaze's settings or faces needs your password."
+This is expected. The **Unlock** button in the GUI and on the KDE System Settings page, face enrollment, and the GDM login switch in the GNOME extension all open a Gaze admin prompt, and `gazed` refuses face authentication for it. The prompt reads "Changing Gaze's settings or faces needs your password."
 
 This stops a face match from changing Gaze itself, for example by enrolling another face. Other polkit prompts, such as `pkexec`, still use face authentication unless a Gaze prompt is open at the same time.
 
@@ -693,6 +724,10 @@ This stops a face match from changing Gaze itself, for example by enrolling anot
 
 The first authentication may take a little longer while Gaze downloads the
 models. Later attempts should be faster.
+
+The eye-state model (`require_attention` and duress) and the IR anti-spoof model download in the
+background instead. Until they arrive, face authentication fails closed and falls through to the
+password; check `journalctl -u gazed` if it keeps failing to load.
 
 ## 7. Verify installed version and binaries
 

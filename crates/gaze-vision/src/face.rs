@@ -9,6 +9,7 @@ use gaze_core::dbus::{CaptureStatus, EnrollPrompt};
 use opencv::core::Mat;
 use opencv::prelude::*;
 use std::sync::{Mutex, MutexGuard};
+use tracing::{debug, warn};
 
 const MAX_FACE_SIZE_RATIO: f32 = 0.78;
 const ENROLL_POSE_STABILITY_WINDOW: usize = 2;
@@ -255,6 +256,42 @@ impl IrDarkFrameGate {
     }
 }
 
+#[derive(Default)]
+pub struct IrExposureGate {
+    first_lit_at: Option<std::time::Instant>,
+    anchor: Option<(u8, std::time::Instant)>,
+    settled: bool,
+}
+
+impl IrExposureGate {
+    pub const HOLD: std::time::Duration = std::time::Duration::from_millis(400);
+    pub const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+    const BAND_DIVISOR: u8 = 10;
+    const MIN_BAND: u8 = 3;
+
+    pub fn settled(&mut self, lit_luma: u8) -> bool {
+        self.settled_at(lit_luma, std::time::Instant::now())
+    }
+
+    fn settled_at(&mut self, lit_luma: u8, now: std::time::Instant) -> bool {
+        if self.settled {
+            return true;
+        }
+        let first_lit_at = *self.first_lit_at.get_or_insert(now);
+        let (anchor, since) = *self.anchor.get_or_insert((lit_luma, now));
+        let band = (anchor / Self::BAND_DIVISOR).max(Self::MIN_BAND);
+        if lit_luma.abs_diff(anchor) > band {
+            self.anchor = Some((lit_luma, now));
+        } else if now.duration_since(since) >= Self::HOLD {
+            self.settled = true;
+        }
+        if now.duration_since(first_lit_at) >= Self::MAX_WAIT {
+            self.settled = true;
+        }
+        self.settled
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RgbFrameKind {
     Lit,
@@ -410,7 +447,7 @@ impl FaceChecker {
             Some(sensor) => sensor.unwrap_or(self.searched_rotation),
         };
         if rotation != self.applied_rotation {
-            tracing::debug!(degrees = rotation.degrees(), "正在旋转摄像头画面");
+            debug!(degrees = rotation.degrees(), "正在旋转摄像头画面");
             self.applied_rotation = rotation;
             self.rotation_changed = true;
         }
@@ -420,7 +457,7 @@ impl FaceChecker {
         match rotation.rotated(&frame) {
             Ok(rotated) => rotated,
             Err(err) => {
-                tracing::warn!("摄像头画面旋转失败：{err}");
+                warn!("摄像头画面旋转失败：{err}");
                 frame
             }
         }
@@ -452,7 +489,7 @@ impl FaceChecker {
                     self.applied_rotation = self.searched_rotation;
                     self.rotation_changed = true;
                     self.missed_faces = 0;
-                    tracing::debug!(
+                    debug!(
                         degrees = self.searched_rotation.degrees(),
                         "在旋转后的摄像头画面中发现人脸"
                     );
@@ -499,7 +536,7 @@ impl FaceChecker {
         self.last_rgb_face_luma = None;
 
         if let Some(status) = Self::dark_gate(self.spectrum, self.dark_luma_threshold, frame) {
-            tracing::debug!(
+            debug!(
                 "画面过暗：亮度={}，阈值={}",
                 frame_mean_luma(frame).unwrap_or(0),
                 self.dark_luma_threshold
@@ -584,7 +621,7 @@ impl FaceChecker {
                         threshold: self.dark_luma_threshold,
                     });
 
-                    tracing::debug!("Luma: {luma} avg_luma: {avg_luma}");
+                    debug!("Luma: {luma} avg_luma: {avg_luma}");
 
                     if !is_current_frame_dark {
                         CaptureStatus::Usable
@@ -923,6 +960,45 @@ mod tests {
         }
         assert_eq!(gate.classify_luma(0), IrFrameKind::StrobeDark);
         assert_eq!(gate.classify_luma(4), IrFrameKind::EmitterDark);
+    }
+
+    #[test]
+    fn ir_exposure_gate_waits_out_an_overshoot_before_settling() {
+        let mut gate = IrExposureGate::default();
+        let start = std::time::Instant::now();
+        let ramp = [110, 92, 40, 4, 12, 30, 45, 50, 52, 53];
+        for (index, luma) in ramp.into_iter().enumerate() {
+            assert!(!gate.settled_at(luma, start + frame_at(index as u64 * 67)));
+        }
+        let settled_from = ramp.len() as u64 * 67;
+        let first_settled = (0..12u64)
+            .map(|index| settled_from + index * 67)
+            .find(|&at| gate.settled_at(53, start + frame_at(at)))
+            .expect("a steady stream settles");
+        assert!(first_settled <= settled_from + IrExposureGate::HOLD.as_millis() as u64);
+    }
+
+    #[test]
+    fn ir_exposure_gate_settles_a_steady_stream_after_the_hold() {
+        let mut gate = IrExposureGate::default();
+        let start = std::time::Instant::now();
+        assert!(!gate.settled_at(60, start));
+        assert!(!gate.settled_at(61, start + frame_at(200)));
+        assert!(gate.settled_at(59, start + IrExposureGate::HOLD));
+        assert!(gate.settled_at(5, start + frame_at(600)));
+    }
+
+    #[test]
+    fn ir_exposure_gate_gives_up_waiting_on_an_unstable_stream() {
+        let mut gate = IrExposureGate::default();
+        let start = std::time::Instant::now();
+        let mut at = 0;
+        while at < IrExposureGate::MAX_WAIT.as_millis() as u64 {
+            let luma = if (at / 67).is_multiple_of(2) { 40 } else { 80 };
+            assert!(!gate.settled_at(luma, start + frame_at(at)));
+            at += 67;
+        }
+        assert!(gate.settled_at(40, start + IrExposureGate::MAX_WAIT));
     }
 
     #[test]

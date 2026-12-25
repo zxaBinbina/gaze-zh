@@ -31,7 +31,7 @@ pub(super) fn owning_uid() -> u32 {
         .unwrap_or_else(|| unsafe { libc::getuid() })
 }
 
-fn under_sudo() -> bool {
+pub(super) fn under_sudo() -> bool {
     running_as_root() && owning_uid() != 0
 }
 
@@ -208,8 +208,10 @@ pub(super) fn check_desktop_integration(report: &mut Report) {
     if desktop.contains("kde") || desktop.contains("plasma") {
         check_kde_lock_screen(
             report,
-            read_pam_service(KDE_FACE_PAM_FILE).as_deref(),
+            read_pam_service(KDE_FINGERPRINT_PAM_FILE).as_deref(),
             read_pam_service(KDE_SMARTCARD_PAM_FILE).as_deref(),
+            read_pam_service(KDE_FACE_PAM_FILE).as_deref(),
+            kscreenlocker_face_method(),
             kscreenlocker_starts_smartcard_slot(),
         );
         check_kde_login_greeter(
@@ -376,7 +378,7 @@ pub(super) fn kde_lock_status(
     kde_smartcard: Option<&str>,
 ) -> (KdeLockStatus, &'static str) {
     let slots = [
-        (KDE_FACE_PAM_FILE, slot_status(kde_fingerprint)),
+        (KDE_FINGERPRINT_PAM_FILE, slot_status(kde_fingerprint)),
         (KDE_SMARTCARD_PAM_FILE, slot_status(kde_smartcard)),
     ];
     for wanted in [
@@ -388,21 +390,61 @@ pub(super) fn kde_lock_status(
             return (*status, file);
         }
     }
-    (KdeLockStatus::NoService, KDE_FACE_PAM_FILE)
+    (KdeLockStatus::NoService, KDE_FINGERPRINT_PAM_FILE)
 }
 
 pub(super) fn check_kde_lock_screen(
     report: &mut Report,
     kde_fingerprint: Option<&str>,
     kde_smartcard: Option<&str>,
+    kde_face: Option<&str>,
+    face_method_on: bool,
     smartcard_up_front: bool,
 ) {
     const NAME: &str = "KDE 锁屏";
+    let face_method = slot_status(kde_face);
     let (status, file) = if smartcard_up_front {
         kde_lock_status(kde_fingerprint, kde_smartcard)
     } else {
         kde_lock_status(kde_fingerprint, None)
     };
+    if face_method == KdeLockStatus::Grosshack {
+        report.warning(
+            NAME,
+            "kde-face 以 simultaneous 模式运行 pam_gaze.so，但该入口无法响应提示，Plasma 因此将人脸解锁标记为不可用",
+            format!("请在 {KDE_FACE_PAM_FILE} 中使用 KDE 指南的顺序认证规则：`-auth [success=done default=die] pam_gaze.so`。"),
+        );
+        return;
+    }
+    if face_method == KdeLockStatus::Wired && smartcard_up_front && status != KdeLockStatus::Wired {
+        report.warning(
+            NAME,
+            "kde-face 已接入 Gaze，但仅 Plasma 6.8 及更新版本支持人脸解锁入口，因此人脸解锁不会启动",
+            "请运行 `sudo gaze-kde-pam enable --force`，改用此 Plasma 版本会启动的认证入口。",
+        );
+        return;
+    }
+    if face_method == KdeLockStatus::Wired && !smartcard_up_front {
+        if status == KdeLockStatus::Wired {
+            report.warning(
+                NAME,
+                "kde-face 和 kde-fingerprint 均已接入 Gaze，选择人脸解锁时 Plasma 会同时启动二者，其中一个会因摄像头被占用而停止，直到本次锁屏结束",
+                format!("请只保留一个入口：运行 `sudo gaze-kde-pam enable-face` 使用人脸解锁入口，或从 {KDE_FACE_PAM_FILE} 移除 Gaze。"),
+            );
+        } else if !face_method_on {
+            report.warning(
+                NAME,
+                "kde-face 已接入 Gaze，但人脸解锁入口未启用，因此锁屏不会提供此选项",
+                "请以当前用户运行 `kwriteconfig6 --file kscreenlockerrc --group Authenticators --key Face true`，无需 sudo。",
+            );
+        } else {
+            report.pass(
+                NAME,
+                "kde-face 已接入 Gaze，选择人脸解锁方式后会启动人脸认证",
+            );
+        }
+        return;
+    }
     if status != KdeLockStatus::Wired
         && !smartcard_up_front
         && slot_status(kde_smartcard) == KdeLockStatus::Wired
@@ -440,6 +482,34 @@ pub(super) fn check_kde_lock_screen(
     }
 }
 
+fn kscreenlocker_face_method() -> bool {
+    [user_config_home(), Some(PathBuf::from("/etc/xdg"))]
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| fs::read_to_string(dir.join("kscreenlockerrc")).ok())
+        .find_map(|contents| kscreenlockerrc_face(&contents))
+        .unwrap_or(false)
+}
+
+fn kscreenlockerrc_face(contents: &str) -> Option<bool> {
+    let mut in_group = false;
+    let mut face = None;
+    for line in contents.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_group = matches!(line, "[Authenticators]" | "[Authenticators][$i]");
+        } else if in_group
+            && let Some((key, value)) = line.split_once('=')
+            && matches!(key.trim(), "Face" | "Face[$i]")
+        {
+            face = Some(matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "on" | "yes" | "1"
+            ));
+        }
+    }
+    face
+}
+
 /// Pre-submit scanning requires a separate biometric service.
 /// Otherwise, face authentication starts on submission, like a fingerprint reader.
 pub(super) fn check_kde_login_greeter(report: &mut Report, plasmalogin_face: Option<&str>) {
@@ -470,6 +540,7 @@ pub(super) fn check_kde_confirmation(
     config: Option<&Config>,
     kde_fingerprint: Option<&str>,
     kde_smartcard: Option<&str>,
+    kde_face: Option<&str>,
     plasmalogin_face: Option<&str>,
     login_greeters: &[&str],
 ) {
@@ -482,10 +553,13 @@ pub(super) fn check_kde_confirmation(
     }
     let mut blocked = Vec::new();
     if slot_status(kde_fingerprint) == KdeLockStatus::Wired {
-        blocked.push(KDE_FACE_PAM_FILE.trim_start_matches("/etc/pam.d/"));
+        blocked.push(KDE_FINGERPRINT_PAM_FILE.trim_start_matches("/etc/pam.d/"));
     }
     if slot_status(kde_smartcard) == KdeLockStatus::Wired {
         blocked.push(KDE_SMARTCARD_PAM_FILE.trim_start_matches("/etc/pam.d/"));
+    }
+    if slot_status(kde_face) == KdeLockStatus::Wired {
+        blocked.push(KDE_FACE_PAM_FILE.trim_start_matches("/etc/pam.d/"));
     }
     if plasmalogin_face.is_some_and(|contents| slot_status(Some(contents)) == KdeLockStatus::Wired)
     {
@@ -598,7 +672,7 @@ mod tests {
 
         assert_eq!(
             kde_lock_status(gaze, reader),
-            (KdeLockStatus::Wired, KDE_FACE_PAM_FILE)
+            (KdeLockStatus::Wired, KDE_FINGERPRINT_PAM_FILE)
         );
         assert_eq!(
             kde_lock_status(reader, gaze),
@@ -607,15 +681,15 @@ mod tests {
         );
         assert_eq!(
             kde_lock_status(reader, None),
-            (KdeLockStatus::NotWired, KDE_FACE_PAM_FILE)
+            (KdeLockStatus::NotWired, KDE_FINGERPRINT_PAM_FILE)
         );
         assert_eq!(
             kde_lock_status(None, None),
-            (KdeLockStatus::NoService, KDE_FACE_PAM_FILE)
+            (KdeLockStatus::NoService, KDE_FINGERPRINT_PAM_FILE)
         );
         assert_eq!(
             kde_lock_status(Some("auth sufficient pam_gaze_grosshack.so"), reader),
-            (KdeLockStatus::Grosshack, KDE_FACE_PAM_FILE),
+            (KdeLockStatus::Grosshack, KDE_FINGERPRINT_PAM_FILE),
             "a deadlocking module must be reported over a merely unwired slot"
         );
     }
@@ -624,7 +698,7 @@ mod tests {
     fn kde_lock_screen_check_warns_unless_the_plain_module_is_wired() {
         let level = |fingerprint: Option<&str>, smartcard: Option<&str>| {
             let mut report = Report::default();
-            check_kde_lock_screen(&mut report, fingerprint, smartcard, true);
+            check_kde_lock_screen(&mut report, fingerprint, smartcard, None, false, true);
             report
                 .checks
                 .iter()
@@ -663,7 +737,7 @@ mod tests {
     fn plasma_68_never_counts_the_smartcard_slot_as_wired() {
         let check = |fingerprint: Option<&str>, smartcard: Option<&str>| {
             let mut report = Report::default();
-            check_kde_lock_screen(&mut report, fingerprint, smartcard, false);
+            check_kde_lock_screen(&mut report, fingerprint, smartcard, None, false, false);
             report
                 .checks
                 .into_iter()
@@ -687,6 +761,87 @@ mod tests {
     }
 
     #[test]
+    fn the_kde_face_method_is_reported_unless_the_fingerprint_slot_competes() {
+        let check = |fingerprint: Option<&str>, face: Option<&str>, smartcard_up_front: bool| {
+            let mut report = Report::default();
+            check_kde_lock_screen(
+                &mut report,
+                fingerprint,
+                None,
+                face,
+                true,
+                smartcard_up_front,
+            );
+            assert_eq!(report.checks.len(), 1);
+            let check = report.checks.remove(0);
+            (check.level, check.message)
+        };
+        let reader = Some("auth required pam_fprintd.so");
+        let gaze = Some("-auth [success=done default=die] pam_gaze.so");
+
+        let (level, message) = check(reader, gaze, false);
+        assert_eq!(level, Level::Pass);
+        assert!(message.contains("kde-face"), "{message}");
+
+        let mut report = Report::default();
+        check_kde_lock_screen(&mut report, reader, None, gaze, false, false);
+        assert_eq!(report.checks[0].level, Level::Warning);
+        assert!(report.checks[0].message.contains("未启用"));
+
+        let (level, message) = check(gaze, gaze, false);
+        assert_eq!(level, Level::Warning);
+        assert!(message.contains("均已接入 Gaze"), "{message}");
+
+        let (level, message) = check(reader, gaze, true);
+        assert_eq!(level, Level::Warning);
+        assert!(message.contains("6.8"), "{message}");
+        assert_eq!(check(gaze, gaze, true).0, Level::Pass);
+
+        let (level, message) = check(
+            reader,
+            Some("auth sufficient pam_gaze.so simultaneous"),
+            false,
+        );
+        assert_eq!(level, Level::Warning);
+        assert!(message.contains("simultaneous"), "{message}");
+    }
+
+    #[test]
+    fn the_face_switch_is_read_from_its_own_group_only() {
+        for (contents, expected) in [
+            ("[Authenticators]\nFace=true\n", Some(true)),
+            (
+                "[Daemon]\nTimeout=5\n\n[Authenticators][$i]\nFace = 1",
+                Some(true),
+            ),
+            ("[Authenticators]\nFace=false", Some(false)),
+            ("[Authenticators]\nFingerprint=true", None),
+            ("[Greeter]\nFace=true", None),
+            ("", None),
+        ] {
+            assert_eq!(kscreenlockerrc_face(contents), expected, "{contents:?}");
+        }
+    }
+
+    #[test]
+    fn the_kde_face_method_is_named_when_confirmation_blocks_it() {
+        let mut config = Config::default();
+        config.auth.require_confirmation_lock_screen = true;
+        let mut report = Report::default();
+        check_kde_confirmation(
+            &mut report,
+            Some(&config),
+            None,
+            None,
+            Some("auth sufficient pam_gaze.so"),
+            None,
+            &[],
+        );
+        assert_eq!(report.checks.len(), 1);
+        assert!(report.checks[0].message.contains("kde-face"));
+    }
+
+    #[test]
     fn kde_confirmation_fallback_is_reported_when_the_toggle_is_on_and_a_slot_is_wired() {
         let check = |confirmation: bool,
                      fingerprint: Option<&str>,
@@ -701,6 +856,7 @@ mod tests {
                 Some(&config),
                 fingerprint,
                 smartcard,
+                None,
                 face,
                 greeters,
             );

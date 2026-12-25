@@ -60,7 +60,7 @@ impl CameraChoice {
     }
 }
 
-/// Lists the RGB cameras with a trailing "None (IR only)" entry, kept last so an unlisted
+/// Lists the RGB cameras with a trailing "无（仅红外）" entry, kept last so an unlisted
 /// configured source still falls back to the primary camera at index 0.
 pub fn rgb_choices() -> anyhow::Result<Vec<CameraChoice>> {
     let mut options = rgb_cameras()?;
@@ -163,7 +163,10 @@ pub(super) fn collect_camera_entries(want_color: Option<bool>) -> anyhow::Result
             if !props.has_name("pipewire-proplist") {
                 continue;
             }
-            if want_color.is_some_and(|want_color| want_color != has_color_caps(&device)) {
+            let node = v4l2_node_of(&props);
+            if want_color
+                .is_some_and(|want_color| want_color != is_color_source(&device, node.as_deref()))
+            {
                 continue;
             }
             let Some(target) = pipewire_target(&props) else {
@@ -174,7 +177,7 @@ pub(super) fn collect_camera_entries(want_color: Option<bool>) -> anyhow::Result
                 cameras.push(CameraEntry {
                     display_name,
                     target,
-                    node: v4l2_node_of(&props),
+                    node,
                 });
             }
         }
@@ -224,28 +227,46 @@ pub(super) fn string_property(props: &gstreamer::StructureRef, name: &str) -> Op
     }
 }
 
-pub(super) fn has_color_caps(device: &gstreamer::Device) -> bool {
-    let Some(caps) = device.caps() else {
-        return true;
-    };
+pub(super) fn is_color_source(device: &gstreamer::Device, node: Option<&str>) -> bool {
+    if node.is_some_and(node_streams_ir_as_nv12)
+        && device.caps().is_some_and(|caps| caps_are_only_nv12(&caps))
+    {
+        return false;
+    }
+    has_color_caps(device)
+}
 
+fn caps_are_only_nv12(caps: &gstreamer::CapsRef) -> bool {
+    caps.size() > 0
+        && caps.iter().all(|structure| {
+            structure.name() == "video/x-raw"
+                && raw_format(structure)
+                    .is_some_and(|format| format.split(':').next().map(str::trim) == Some("NV12"))
+        })
+}
+
+fn raw_format(structure: &gstreamer::StructureRef) -> Option<String> {
+    let format = structure.get::<String>("format").ok()?;
+    if format == "DMA_DRM" {
+        return Some(structure.get::<String>("drm-format").unwrap_or(format));
+    }
+    Some(format)
+}
+
+pub(super) fn has_color_caps(device: &gstreamer::Device) -> bool {
+    device.caps().is_none_or(|caps| caps_are_color(&caps))
+}
+
+fn caps_are_color(caps: &gstreamer::CapsRef) -> bool {
     let mut saw_raw_video = false;
     for structure in caps.iter() {
-        if structure.name() == "image/jpeg" {
-            return true;
-        }
         if structure.name() != "video/x-raw" {
             continue;
         }
 
         saw_raw_video = true;
-        let Ok(format) = structure.get::<String>("format") else {
+        let Some(format) = raw_format(structure) else {
             return true;
-        };
-        let format = if format == "DMA_DRM" {
-            structure.get::<String>("drm-format").unwrap_or(format)
-        } else {
-            format
         };
 
         if !is_mono_format(&format) {
@@ -318,6 +339,26 @@ mod tests {
     }
 
     #[test]
+    fn only_caps_that_offer_nothing_but_nv12_count_as_nv12() {
+        gstreamer::init().unwrap();
+        for (caps, expected) in [
+            ("video/x-raw,format=NV12,width=640,height=480", true),
+            (
+                "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12;video/x-raw,format=NV12",
+                true,
+            ),
+            ("video/x-raw,format=NV12;image/jpeg", false),
+            ("video/x-raw,format=NV12;video/x-raw,format=YUY2", false),
+            ("video/x-raw,format=GRAY8", false),
+            ("video/x-raw", false),
+        ] {
+            let caps: gstreamer::Caps = caps.parse().unwrap();
+            assert_eq!(caps_are_only_nv12(&caps), expected, "{caps}");
+        }
+        assert!(!caps_are_only_nv12(&gstreamer::Caps::new_empty()));
+    }
+
+    #[test]
     fn mono_format_detection_is_case_and_whitespace_insensitive() {
         for format in [
             "GRAY8", " gray16 ", "GREY", "grey12", "R8", "r16", "Y8", " y16 ",
@@ -327,6 +368,22 @@ mod tests {
 
         for format in ["RGB", "BGR", "RGBA", "YUY2", "NV12", "DMA_DRM", ""] {
             assert!(!is_mono_format(format), "{format} should be color/unknown");
+        }
+    }
+
+    #[test]
+    fn raw_formats_decide_color_even_when_mjpeg_is_offered() {
+        gstreamer::init().unwrap();
+        for (caps, expected) in [
+            ("video/x-raw,format=GRAY8;image/jpeg", false),
+            ("image/jpeg;video/x-raw,format=GRAY8", false),
+            ("video/x-raw,format=GRAY8", false),
+            ("image/jpeg;video/x-raw,format=YUY2", true),
+            ("video/x-raw,format=GRAY8;video/x-raw,format=YUY2", true),
+            ("image/jpeg", true),
+        ] {
+            let parsed: gstreamer::Caps = caps.parse().unwrap();
+            assert_eq!(caps_are_color(&parsed), expected, "{caps}");
         }
     }
 

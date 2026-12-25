@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Gundu Labs
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::output::PlainOutput;
 use crate::selinux::{self, ModuleState};
 use console::{Term, style};
 use gaze_core::config::{
@@ -15,10 +16,11 @@ use gaze_core::dbus::{
 };
 use gaze_core::desktop::{
     GDM_DCONF_PROFILE, GDM_FACE_OVERRIDE_PATH, GDM_HOME_DIRS, KDE_FACE_PAM_FILE,
-    KDE_SMARTCARD_PAM_FILE, PLASMALOGIN_FACE_PAM_FILE, dconf_bool, dconf_read_with_profile,
-    gdm_face_auth_from_dconf, gdm_greeter_config_dirs, gdm_user_db_read,
+    KDE_FINGERPRINT_PAM_FILE, KDE_SMARTCARD_PAM_FILE, PLASMALOGIN_FACE_PAM_FILE, dconf_bool,
+    dconf_read_with_profile, gdm_face_auth_from_dconf, gdm_greeter_config_dirs, gdm_user_db_read,
     kscreenlocker_starts_smartcard_slot,
 };
+use gaze_core::init::InitSystem;
 use gaze_security::tpm::TPM_DEVICES;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -109,9 +111,13 @@ const GDM_FACE_PAM_SERVICE: &str = "gdm-face";
 const GREETD_PAM_FILE: &str = "/etc/pam.d/greetd";
 /// Files that decide what runs as root or who may talk to the daemon. A writable entry here
 /// is a path to root, so they are held to the same ownership rule as the PAM stack.
-const PRIVILEGED_FILES: [&str; 5] = [
+const PRIVILEGED_FILES: [&str; 9] = [
     "/usr/lib/systemd/system/gazed.service",
     "/lib/systemd/system/gazed.service",
+    "/usr/lib/dinit.d/gazed",
+    "/lib/dinit.d/gazed",
+    "/etc/dinit.d/gazed",
+    "/usr/lib/gaze/gazed-dinit",
     "/etc/dbus-1/system.d/com.gundulabs.Gaze.conf",
     "/usr/share/dbus-1/system.d/com.gundulabs.Gaze.conf",
     "/usr/share/polkit-1/actions/com.gundulabs.gaze.policy",
@@ -254,7 +260,7 @@ impl Report {
     }
 
     fn print(&self) -> anyhow::Result<()> {
-        Term::stdout().write_str(&self.render())?;
+        PlainOutput::stdout().write_str(&self.render())?;
         Ok(())
     }
 
@@ -268,7 +274,7 @@ impl Report {
             healthy: self.is_healthy(),
             checks: &self.checks,
         })
-        .expect("a doctor report always serializes")
+        .expect("诊断报告应始终能序列化")
     }
 }
 
@@ -282,7 +288,7 @@ pub async fn run(username: &str, benchmark: bool, output: Output) -> anyhow::Res
     }
 
     check_platform(&mut report);
-    check_systemd(&mut report);
+    check_service(&mut report);
     let file_config = check_config(&mut report);
     let daemon = connect_daemon(&mut report).await;
     let daemon_config = daemon.as_ref().and_then(|daemon| daemon.config.as_ref());
@@ -302,8 +308,9 @@ pub async fn run(username: &str, benchmark: bool, output: Output) -> anyhow::Res
     check_kde_confirmation(
         &mut report,
         config,
-        read_pam_service(KDE_FACE_PAM_FILE).as_deref(),
+        read_pam_service(KDE_FINGERPRINT_PAM_FILE).as_deref(),
         read_pam_service(KDE_SMARTCARD_PAM_FILE).as_deref(),
+        read_pam_service(KDE_FACE_PAM_FILE).as_deref(),
         read_pam_service(PLASMALOGIN_FACE_PAM_FILE).as_deref(),
         &KDE_LOGIN_GREETER_SERVICES
             .into_iter()
@@ -311,6 +318,7 @@ pub async fn run(username: &str, benchmark: bool, output: Output) -> anyhow::Res
             .collect::<Vec<_>>(),
     );
     check_tpm(&mut report, config);
+    check_face_lockout(&mut report);
     check_keyring(&mut report, username, config);
     check_kwallet(&mut report, username, config);
     check_greeter_keyring_selinux(&mut report, config);
@@ -325,16 +333,16 @@ pub async fn run(username: &str, benchmark: bool, output: Output) -> anyhow::Res
     .await;
 
     match output {
-        Output::Human => Term::stdout().write_str(&report.render_details(false))?,
+        Output::Human => PlainOutput::stdout().write_str(&report.render_details(false))?,
         Output::Full => report.print()?,
-        Output::Json => println!("{}", report.to_json()),
+        Output::Json => PlainOutput::stdout().write_line(&report.to_json())?,
         Output::Report => {
             report.print()?;
             let path = report::write(&report, username)?;
-            println!(
-                "已写入 {}。请检查后附加到新问题中：https://github.com/GunduLabs/gaze/issues/new/choose",
+            PlainOutput::stdout().write_line(&format!(
+                "已写入 {}。请检查后将其附加到新问题：https://github.com/zxaBinbina/gaze-zh/issues/new/choose",
                 path.display()
-            );
+            ))?;
         }
     }
     Ok(report.is_healthy())
@@ -439,6 +447,8 @@ mod tests {
     fn the_privileged_file_list_covers_every_route_to_root() {
         for needle in [
             "systemd/system/gazed.service",
+            "dinit.d/gazed",
+            "gaze/gazed-dinit",
             "dbus-1/system.d/com.gundulabs.Gaze.conf",
             "polkit-1/actions/com.gundulabs.gaze.policy",
         ] {

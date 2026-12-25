@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use tracing::debug;
 
 #[derive(Default)]
 struct SpectrumBudget {
@@ -155,7 +156,11 @@ pub(super) fn retries_serially(
     run_ir: bool,
     reason: &str,
 ) -> bool {
-    !serial_capture && run_rgb && run_ir && !reason.contains("is not connected")
+    !serial_capture
+        && run_rgb
+        && run_ir
+        && !reason.contains("未连接")
+        && !reason.contains("is not connected")
 }
 
 pub(super) fn ir_waits_for_rgb(run_rgb: bool, serial_capture: bool) -> bool {
@@ -349,6 +354,58 @@ pub fn load_ir_liveness(
     IrLivenessDetector::new_with_inference(&path, inference)
 }
 
+pub fn load_cached_eye_state(
+    inference: &gaze_core::config::InferenceConfig,
+) -> anyhow::Result<Option<EyeStateClassifier>> {
+    crate::models::cached_eye_state_model(gaze_core::config::MODELS_DIR)?
+        .map(|path| EyeStateClassifier::new_with_inference(&path, inference))
+        .transpose()
+}
+
+pub fn load_cached_ir_liveness(
+    inference: &gaze_core::config::InferenceConfig,
+) -> anyhow::Result<Option<IrLivenessDetector>> {
+    crate::models::cached_ir_liveness_model(gaze_core::config::MODELS_DIR)?
+        .map(|path| IrLivenessDetector::new_with_inference(&path, inference))
+        .transpose()
+}
+
+pub static EYE_STATE_FETCH: AtomicBool = AtomicBool::new(false);
+pub static IR_LIVENESS_FETCH: AtomicBool = AtomicBool::new(false);
+pub const EYE_STATE_LOAD_FAILED: &str = "胁迫检测或注视检测需要眼部状态模型，但模型加载失败";
+pub const IR_LIVENESS_LOAD_FAILED: &str = "已启用红外防伪模型，但模型加载失败";
+const OPTIONAL_MODEL_WAIT: Duration = Duration::from_secs(3);
+
+pub fn start_optional_model_fetch<T: Send + 'static>(
+    rt_handle: &tokio::runtime::Handle,
+    running: &'static AtomicBool,
+    slot: Arc<Mutex<Option<T>>>,
+    failed: &'static str,
+    load: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) {
+    if running.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    rt_handle.spawn(async move {
+        match tokio::task::spawn_blocking(load).await {
+            Ok(Ok(model)) => *slot.lock().await = Some(model),
+            Ok(Err(e)) => warn!("{failed}: {e}"),
+            Err(e) => warn!("{failed}：加载器异常退出：{e}"),
+        }
+        running.store(false, Ordering::Release);
+    });
+}
+
+async fn optional_model_ready<T>(slot: Arc<Mutex<Option<T>>>, running: &'static AtomicBool) {
+    let deadline = tokio::time::Instant::now() + OPTIONAL_MODEL_WAIT;
+    while slot.lock().await.is_none()
+        && running.load(Ordering::Acquire)
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 pub(super) const ATTENTION_CLOSED_THRESHOLD: f32 = 0.5;
 // One frame of eye state is too noisy to trust with glasses or distance; a run of
 // attentive frames keeps a single misread closed eye from unlocking.
@@ -385,7 +442,7 @@ pub(super) fn eye_closed_probabilities(
         .as_mut()
         .ok_or_else(|| anyhow::anyhow!("已启用眼部状态检测，但眼部状态模型不可用"))?;
     let probabilities = classifier.closed_probabilities(&rgb, [eyes[0], eyes[1]])?;
-    tracing::debug!(?probabilities, "眼部状态概率");
+    debug!(?probabilities, "眼部状态概率");
     Ok(probabilities)
 }
 
@@ -395,7 +452,7 @@ pub(super) fn frame_is_attentive(
     known_eye_probabilities: Option<[f32; 2]>,
 ) -> anyhow::Result<bool> {
     if !gaze_vision::face::is_front_facing(data.yaw, data.pitch) {
-        tracing::debug!(
+        debug!(
             yaw = data.yaw,
             pitch = data.pitch,
             "注视检测拒绝了画面：未正对摄像头"
@@ -407,7 +464,7 @@ pub(super) fn frame_is_attentive(
         None => eye_closed_probabilities(eye_state, data)?,
     };
     if crate::duress::any_eye_closed(probabilities, ATTENTION_CLOSED_THRESHOLD) {
-        tracing::debug!(
+        debug!(
             ?probabilities,
             threshold = ATTENTION_CLOSED_THRESHOLD,
             "注视检测拒绝了画面：眼睛闭合"
@@ -484,10 +541,16 @@ impl AuthDaemon {
         pam_service: Option<String>,
         require_keyring: bool,
     ) -> fdo::Result<()> {
-        if Self::face_barred_for_admin_prompt(pam_service.as_deref()) {
-            return Err(fdo::Error::AccessDenied(
-                gaze_core::dbus::FACE_BARRED_FOR_ADMIN_PROMPT_ZH.into(),
-            ));
+        if Self::is_polkit_service(pam_service.as_deref()) {
+            let agent_uid = Self::caller_pid(&header)
+                .await
+                .ok()
+                .and_then(|pid| Self::polkit_agent_uid_at(std::path::Path::new("/proc"), pid));
+            if Self::face_barred_for_admin_prompt(agent_uid) {
+                return Err(fdo::Error::AccessDenied(
+                    gaze_core::dbus::FACE_BARRED_FOR_ADMIN_PROMPT_ZH.into(),
+                ));
+            }
         }
         let claim = self.check_claim(&header).await?;
         let (caller_uid, target_uid) = Self::ensure_claim_camera_access(&header, &claim).await?;
@@ -561,20 +624,21 @@ impl AuthDaemon {
         // D-Bus handlers run on zbus's runtime, so model retries must use the stored Tokio handle.
         if (duress_cfg.enabled || require_attention) && self.eye_state.lock().await.is_none() {
             let inference = config.inference.clone();
-            let loading = self
-                .rt_handle
-                .spawn_blocking(move || load_eye_state(&inference));
-            let loaded = tokio::select! {
+            start_optional_model_fetch(
+                &self.rt_handle,
+                &EYE_STATE_FETCH,
+                self.eye_state.clone(),
+                EYE_STATE_LOAD_FAILED,
+                move || load_eye_state(&inference),
+            );
+            let ready = self.rt_handle.spawn(optional_model_ready(
+                self.eye_state.clone(),
+                &EYE_STATE_FETCH,
+            ));
+            tokio::select! {
                 biased;
                 _ = &mut rx => return Err(fdo::Error::Failed("采集已取消".into())),
-                loaded = loading => loaded,
-            };
-            match loaded {
-                Ok(Ok(classifier)) => *self.eye_state.lock().await = Some(classifier),
-                Ok(Err(e)) => {
-                    warn!("胁迫检测或注视检测需要眼部状态模型，但加载失败：{e}")
-                }
-                Err(e) => warn!("加载眼部状态模型时异常退出：{e}"),
+                _ = ready => {}
             }
         }
         if liveness_cfg.ir_model_enabled()
@@ -582,18 +646,21 @@ impl AuthDaemon {
             && self.ir_liveness.lock().await.is_none()
         {
             let inference = config.inference.clone();
-            let loading = self
-                .rt_handle
-                .spawn_blocking(move || load_ir_liveness(&inference));
-            let loaded = tokio::select! {
+            start_optional_model_fetch(
+                &self.rt_handle,
+                &IR_LIVENESS_FETCH,
+                self.ir_liveness.clone(),
+                IR_LIVENESS_LOAD_FAILED,
+                move || load_ir_liveness(&inference),
+            );
+            let ready = self.rt_handle.spawn(optional_model_ready(
+                self.ir_liveness.clone(),
+                &IR_LIVENESS_FETCH,
+            ));
+            tokio::select! {
                 biased;
                 _ = &mut rx => return Err(fdo::Error::Failed("采集已取消".into())),
-                loaded = loading => loaded,
-            };
-            match loaded {
-                Ok(Ok(detector)) => *self.ir_liveness.lock().await = Some(detector),
-                Ok(Err(e)) => warn!("已启用红外防伪模型，但加载失败：{e}"),
-                Err(e) => warn!("加载红外防伪模型时异常退出：{e}"),
+                _ = ready => {}
             }
         }
         let ir_liveness_arc = self.ir_liveness.clone();
@@ -622,7 +689,11 @@ impl AuthDaemon {
                     error!("已启用注视检测，但眼部状态模型不可用");
                     ATTENTION_MODEL_MISSING_DIAGNOSTIC
                 };
-                let _ = Self::verify_diagnostic(&ctxt, diagnostic).await;
+                let diagnostic = format!(
+                    "{diagnostic} 请查看 `{}`。",
+                    gaze_core::init::InitSystem::detect().logs(50)
+                );
+                let _ = Self::verify_diagnostic(&ctxt, &diagnostic).await;
                 let _ = Self::verify_status(
                     &ctxt,
                     VerifyResult::VerifyNoMatch,
@@ -904,7 +975,7 @@ impl AuthDaemon {
                                 return;
                             }
                         };
-                        tracing::debug!("RGB 摄像头已打开：{}", rgb_device_clone);
+                        debug!("RGB 摄像头已打开：{}", rgb_device_clone);
                         let _ = tx.blocking_send(VerifyMsg::PhaseStarted(Spectrum::Rgb));
 
                         let mut checker = FaceChecker::new(detector_arc, &config_clone, Spectrum::Rgb, false)
@@ -976,11 +1047,11 @@ impl AuthDaemon {
                             if checker.take_rotation_changed() {
                                 landmark_seq.clear();
                             }
-                            tracing::debug!("已处理 RGB 画面：状态={:?}，已提取特征向量={}", status, embed_opt.is_some());
+                            debug!("已处理 RGB 画面：状态={:?}，已提取特征向量={}", status, embed_opt.is_some());
 
                             if let Some(luma) = checker.rgb_face_luma() {
                                 let frame_kind = face_warmup.classify_mean_luma(luma.mean);
-                                tracing::debug!(
+                                debug!(
                                     mean_luma = luma.mean,
                                     ?frame_kind,
                                     "RGB 人脸曝光"
@@ -1022,7 +1093,7 @@ impl AuthDaemon {
                                 };
                                 drop(db);
 
-                                tracing::debug!("RGB 匹配得分：{:?}", scores);
+                                debug!("RGB 匹配得分：{:?}", scores);
 
                                 let matched = scores.iter().any(|(_, _, _, passed, _)| *passed);
                                 if matched {
@@ -1069,6 +1140,10 @@ impl AuthDaemon {
                                         }
                                     }
 
+                                    if duress_enabled && !duress.open_confirmed() {
+                                        continue;
+                                    }
+
                                     let mut liveness_passed = true;
                                     if liveness_enabled {
                                         if let Some(eyes) = eyes_from_kpss(&data.kpss) {
@@ -1105,7 +1180,7 @@ impl AuthDaemon {
                                         let confirmed_static = crate::liveness::confirmed_static(&motion);
                                         liveness_passed = model_pass && !confirmed_static;
 
-                                        tracing::debug!(
+                                        debug!(
                                             "活体检测结果：得分={:?}，通过={}，运动={:?}，确认静止={}，总体={}",
                                             live_scores,
                                             model_pass,
@@ -1198,7 +1273,7 @@ impl AuthDaemon {
                                 return;
                             }
                         };
-                        tracing::debug!("红外摄像头已打开：{}", ir_device_clone);
+                        debug!("红外摄像头已打开：{}", ir_device_clone);
 
                         let _ = tx.blocking_send(VerifyMsg::PhaseStarted(Spectrum::Ir));
 
@@ -1227,7 +1302,7 @@ impl AuthDaemon {
                                 IrSample::Dark { luma } => (luma, None),
                             };
                             let frame_kind = dark_gate.classify_luma(luma);
-                            tracing::debug!(
+                            debug!(
                                 mean_luma = luma,
                                 threshold = config_clone.cameras.dark_luma_threshold,
                                 ?frame_kind,
@@ -1280,7 +1355,7 @@ impl AuthDaemon {
                             if checker.take_rotation_changed() {
                                 landmark_seq.clear();
                             }
-                            tracing::debug!("已处理红外画面：状态={:?}，已提取特征向量={}", status, embed_opt.is_some());
+                            debug!("已处理红外画面：状态={:?}，已提取特征向量={}", status, embed_opt.is_some());
 
                             let latest_embed = embed_opt.as_ref().map(|d| d.embedding.clone());
                             let status_sent = tx.try_send(VerifyMsg::Status(Spectrum::Ir, status, latest_embed, cam.fps())).is_ok();
@@ -1297,7 +1372,7 @@ impl AuthDaemon {
                                 };
                                 drop(db);
 
-                                tracing::debug!("红外匹配得分：{:?}", scores);
+                                debug!("红外匹配得分：{:?}", scores);
 
                                 let matched = scores.iter().any(|(_, _, _, passed, _)| *passed);
                                 if matched {
@@ -1344,6 +1419,10 @@ impl AuthDaemon {
                                         }
                                     }
 
+                                    if duress_enabled && !duress.open_confirmed() {
+                                        continue;
+                                    }
+
                                     let mut liveness_passed = true;
                                     if liveness_enabled {
                                         if let Some(eyes) = eyes_from_kpss(&data.kpss) {
@@ -1388,7 +1467,7 @@ impl AuthDaemon {
                                             );
                                         }
 
-                                        tracing::debug!(
+                                        debug!(
                                             "红外活体检测结果：得分={:?}，运动={:?}，总体={}",
                                             ir_live_scores,
                                             motion,
@@ -1770,6 +1849,40 @@ mod tests {
     use super::*;
     use gaze_core::dbus::CaptureStatus;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_optional_model_fetch_runs_once_and_a_failed_one_is_not_awaited() {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Handle::current();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let calls = Arc::new(AtomicU64::new(0));
+        let first_calls = calls.clone();
+        start_optional_model_fetch(&rt, &RUNNING, slot.clone(), "test", move || {
+            first_calls.fetch_add(1, Ordering::SeqCst);
+            gate.recv().ok();
+            Ok(7)
+        });
+        let second_calls = calls.clone();
+        start_optional_model_fetch(&rt, &RUNNING, slot.clone(), "test", move || {
+            second_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(8)
+        });
+        release.send(()).unwrap();
+        optional_model_ready(slot.clone(), &RUNNING).await;
+        assert_eq!(*slot.lock().await, Some(7));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        static FAILING: AtomicBool = AtomicBool::new(false);
+        let empty: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+        start_optional_model_fetch(&rt, &FAILING, empty.clone(), "test", || {
+            Err(anyhow::anyhow!("offline"))
+        });
+        let started = Instant::now();
+        optional_model_ready(empty.clone(), &FAILING).await;
+        assert!(started.elapsed() < OPTIONAL_MODEL_WAIT);
+        assert!(empty.lock().await.is_none());
+    }
+
     #[test]
     fn duress_hold_frames_do_not_spend_the_liveness_budget() {
         let mut budget = VerifyFrameBudget::default();
@@ -2138,7 +2251,7 @@ mod tests {
             false,
             true,
             true,
-            "IR camera stream stopped unexpectedly"
+            "红外摄像头数据流意外中断"
         ));
         assert!(!retries_serially(true, true, true, busy));
         assert!(!retries_serially(false, true, false, busy));

@@ -22,12 +22,13 @@ the Flatpak.
 | `packages.<system>.gaze-gui` | GTK4/Adwaita configuration GUI |
 | `packages.<system>.gaze-gnome-extension` | GNOME Shell extension |
 | `packages.<system>.gaze-cinnamon-extension` | Cinnamon Spices extension |
+| `packages.<system>.gaze-kcm` | Plasma 6 System Settings page |
 | `packages.<system>.default` | Alias for `packages.<system>.gaze` |
 | `nixosModules.gaze` | NixOS module (`services.gaze.*`) |
 | `nixosModules.default` | Alias for `nixosModules.gaze` |
-| `overlays.default` | Adds the four packages to `pkgs` |
+| `overlays.default` | Adds the five packages to `pkgs` |
 | `devShells.<system>.default` | Development shell with the full build environment |
-| `checks.<system>` | Builds `gaze`, `gaze-gui`, and `gaze-gnome-extension` |
+| `checks.<system>` | Builds `gaze`, `gaze-gui`, `gaze-gnome-extension`, and `gaze-kcm` |
 
 `<system>` is `x86_64-linux` or `aarch64-linux`.
 
@@ -39,14 +40,8 @@ Add the flake input and import the module:
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    gaze = {
-      url = "github:GunduLabs/gaze";
-      # Optional, saves a second nixpkgs evaluation. Only do this if your
-      # nixpkgs is unstable: Gaze is edition 2024, and a stable channel's
-      # older rustc fails partway through the dependency tree (`kstring`,
-      # pulled in by the gstreamer crate, is usually the first to break).
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    # A release tag, so the build comes from the binary cache (see below).
+    gaze.url = "github:GunduLabs/gaze/v0.7.0";
   };
 
   outputs = { nixpkgs, gaze, ... }: {
@@ -57,6 +52,11 @@ Add the flake input and import the module:
           services.gaze = {
             enable = true;
             gui.enable = true;
+          };
+
+          nix.settings = {
+            substituters = [ "https://packages.gundulabs.com/nix" ];
+            trusted-public-keys = [ "packages.gundulabs.com-1:uY5WonaqWCfZZgW0ICD5iCOKYykuy/8uwKko9g2z0AQ=" ];
           };
 
           # `sudo` and `polkit-1` attempt face auth out of the box, with the
@@ -81,6 +81,30 @@ gaze test
 
 The recognition models are downloaded by the daemon into `/var/cache/gaze` on
 first use, exactly as on other distros.
+
+### Binary cache
+
+Every release is built for `x86_64-linux` and `aarch64-linux` and published,
+signed, to `https://packages.gundulabs.com/nix`, next to the deb, rpm, and
+Flatpak repositories. It only holds Gaze's own store paths; everything else
+still comes from `cache.nixos.org`. Nix uses it when your build matches the
+release exactly, which needs two things:
+
+- `url` names a release tag. A bare `github:GunduLabs/gaze` follows `main`,
+  and anything after the latest release is compiled locally, which takes a
+  while. Move the tag forward to update.
+- The `gaze` input keeps its own `nixpkgs`. `inputs.nixpkgs.follows` builds
+  Gaze against your nixpkgs instead, and those store paths are not in the
+  cache.
+
+`nix.settings` takes effect after the switch, so the first rebuild compiles
+unless you pass the cache on the command line once:
+
+```bash
+sudo nixos-rebuild switch \
+  --option extra-substituters https://packages.gundulabs.com/nix \
+  --option extra-trusted-public-keys packages.gundulabs.com-1:uY5WonaqWCfZZgW0ICD5iCOKYykuy/8uwKko9g2z0AQ=
+```
 
 ::: warning ONNX Runtime version
 `gazed` links the `onnxruntime` package from the nixpkgs revision the flake is
@@ -111,9 +135,11 @@ input to a revision with a newer `onnxruntime` instead of overriding `follows`.
 | `services.gaze.gnome.enableForUsers` | `true` | Turn the extension and lock screen face authentication on in every GNOME user session via dconf defaults. Set to `false` if you manage `enabled-extensions` yourself |
 | `services.gaze.gnome.gdmFaceLogin` | `false` | Also enable face authentication at the GDM login screen (read the [GNOME guide](/guide/gnome) first) |
 | `services.gaze.kde.lockScreen` | `false` | Define `kde-fingerprint` so the Plasma lock screen starts face unlock with no key press |
+| `services.gaze.kde.faceMethod` | `false` | Run Gaze as the [Face unlock method](/guide/kde#the-face-unlock-method) of Plasma 6.8 and later instead; requires `kde.lockScreen` |
 | `services.gaze.kde.loginScreen` | `false` | Also run face authentication in the Plasma Login Manager / SDDM stack (submit-driven; see the [KDE guide](/guide/kde)) |
 | `services.gaze.kde.loginScreenHandsFree` | `false` | Define `plasmalogin-fingerprint` so a Plasma Login Manager carrying plasma-login-manager!185 scans before you type; requires `kde.loginScreen`. Leave it off on a greeter without that change, or face login stops working |
 | `services.gaze.kde.unlockKwallet` | `false` | Wire KWallet auth/session hooks for KDE face login; requires `kde.loginScreen`, runtime opt-in, and wallet enrollment (below) |
+| `services.gaze.kde.systemSettings` | value of `kde.lockScreen` | Add the Gaze page to Plasma 6 System Settings |
 | `services.gaze.tpm.tcti` | `null` | `TPM2TOOLS_TCTI` for the daemon, e.g. `"device:/dev/tpm0"`. Only needed when neither `/dev/tpmrm0` nor `/dev/tpm0` is the right node |
 
 The gaze PAM rule is inserted ahead of both `pam_fprintd` and `pam_unix`, so
@@ -298,8 +324,8 @@ If you keep `mutableConfig = true`, enable the three runtime settings in
 `gaze config` instead: changing `services.gaze.settings` does not overwrite an
 existing config file.
 
-The System Settings entry ships in the `gaze-kde` package rather than the NixOS
-module, so on Nix use `gaze add-face` or `services.gaze.gui.enable`.
+`kde.lockScreen` also adds the [Gaze page](/guide/kde#system-settings) to System
+Settings. Set `services.gaze.kde.systemSettings = false` to leave it out.
 
 ### Cinnamon
 
@@ -347,8 +373,13 @@ sudo rm -rf /var/lib/gaze /var/cache/gaze /etc/gaze
 The packages work with plain `nix profile` and with home-manager:
 
 ```bash
-nix profile install github:GunduLabs/gaze#gaze-gui
+nix profile install github:GunduLabs/gaze/v0.7.0#gaze-gui
 ```
+
+The flake names the [binary cache](#binary-cache) in its `nixConfig`, and Nix
+asks whether to use it. Nix only honours that for
+[trusted users](https://nix.dev/manual/nix/latest/command-ref/conf-file.html#conf-trusted-users);
+everyone else adds the substituter and key to `/etc/nix/nix.conf`.
 
 ```nix
 # home-manager

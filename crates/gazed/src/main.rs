@@ -77,7 +77,28 @@ fn ir_misconfig_diagnostic(
     }
 }
 
+fn harden_process() -> anyhow::Result<()> {
+    unsafe { libc::umask(0o077) };
+    let no_core = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    anyhow::ensure!(
+        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &no_core) } == 0,
+        "无法禁用核心转储：{}",
+        std::io::Error::last_os_error()
+    );
+    let not_dumpable: libc::c_ulong = 0;
+    anyhow::ensure!(
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, not_dumpable) } == 0,
+        "无法禁止 gazed 生成转储：{}",
+        std::io::Error::last_os_error()
+    );
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
+    harden_process()?;
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -91,7 +112,13 @@ fn main() -> anyhow::Result<()> {
     );
     Config::migrate_file(CONFIG_PATH);
     let config_file = std::fs::read(CONFIG_PATH).ok();
-    let config = Config::load()?;
+    let config = match Config::load() {
+        Err(error) if !retry_may_help(&error) => stop_until_fixed(format!(
+            "无法载入 {CONFIG_PATH}。请修正文件，再运行 `{}`：{error:#}",
+            gaze_core::init::InitSystem::detect().restart()
+        )),
+        result => result?,
+    };
     let rgb_opt_in = config.cameras.nonphysical_rgb_opt_in();
     if rgb_opt_in.allow_untrusted_writers {
         warn!(
@@ -139,11 +166,22 @@ fn main() -> anyhow::Result<()> {
     run(config, config_file)
 }
 
-const EXIT_STORAGE_BLOCKED: u8 = 77;
+// The systemd units and the dinit wrapper do not restart gazed after this status.
+const EXIT_NEEDS_REPAIR: u8 = 77;
 
-fn storage_blocked(message: impl std::fmt::Display) -> ! {
+fn stop_until_fixed(message: impl std::fmt::Display) -> ! {
     error!("{message}");
-    std::process::exit(i32::from(EXIT_STORAGE_BLOCKED));
+    std::process::exit(i32::from(EXIT_NEEDS_REPAIR));
+}
+
+fn retry_may_help(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind;
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        !matches!(
+            error.kind(),
+            ErrorKind::InvalidData | ErrorKind::InvalidInput | ErrorKind::Unsupported
+        )
+    })
 }
 
 #[tokio::main(worker_threads = 2)]
@@ -185,29 +223,28 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
         None
     };
 
-    let ir_liveness = if config.liveness.ir_model_enabled() {
-        match daemon::load_ir_liveness(&config.inference) {
-            Ok(detector) => Some(detector),
-            Err(e) => {
-                warn!("已启用红外防伪模型，但加载失败：{e}");
-                None
-            }
-        }
+    let ir_liveness_needed = config.liveness.ir_model_enabled();
+    let ir_liveness = if ir_liveness_needed {
+        daemon::load_cached_ir_liveness(&config.inference).unwrap_or_else(|e| {
+            warn!("{}: {e}", daemon::IR_LIVENESS_LOAD_FAILED);
+            None
+        })
     } else {
         None
     };
 
-    let eye_state = if config.duress.enabled || config.auth.require_attention {
-        match daemon::load_eye_state(&config.inference) {
-            Ok(classifier) => Some(classifier),
-            Err(e) => {
-                warn!("胁迫检测或注视检测需要眼部状态模型，但加载失败：{e}");
-                None
-            }
-        }
+    let eye_state_needed = config.duress.enabled || config.auth.require_attention;
+    let eye_state = if eye_state_needed {
+        daemon::load_cached_eye_state(&config.inference).unwrap_or_else(|e| {
+            warn!("{}: {e}", daemon::EYE_STATE_LOAD_FAILED);
+            None
+        })
     } else {
         None
     };
+    let fetch_ir_liveness = ir_liveness_needed && ir_liveness.is_none();
+    let fetch_eye_state = eye_state_needed && eye_state.is_none();
+    let inference = config.inference.clone();
 
     let users_dir = std::path::Path::new(USERS_DIR);
     let recorded_format = UserDatabase::recorded_format(users_dir)?;
@@ -242,15 +279,22 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
     }
     let dek = if config.storage.encrypt_templates {
         if !tpm::available() {
-            storage_blocked(
+            stop_until_fixed(
                 "已启用模板加密（[storage] encrypt_templates），但本机没有 TPM。为避免写入未保护的生物特征，守护进程拒绝启动。如接受明文存储，可设置 encrypt_templates = false",
             );
         }
-        let dek = tpm::load_or_create_dek(std::path::Path::new(tpm::STATE_DIR)).map_err(|e| {
-            anyhow::anyhow!(
-                "已启用模板加密（[storage] encrypt_templates），但没有可用的 TPM。为避免写入未保护的生物特征，守护进程拒绝启动：{e}"
-            )
-        })?;
+        let dek = match tpm::load_or_create_dek(std::path::Path::new(tpm::STATE_DIR)) {
+            Ok(dek) => dek,
+            Err(e) => {
+                let message = format!(
+                    "已启用模板加密（[storage] encrypt_templates），但 TPM 密封密钥不可用。为避免写入未保护的生物特征，守护进程拒绝启动：{e:#}"
+                );
+                if e.is::<tpm::KeyUnusable>() {
+                    stop_until_fixed(message);
+                }
+                anyhow::bail!(message);
+            }
+        };
         info!("模板加密已启用（使用 TPM 密封密钥进行 AES-256-GCM 加密）");
         Some(dek)
     } else {
@@ -267,13 +311,19 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
         // Only stores never committed as encrypted may be bound here, so plaintext
         // planted into an encrypted store is still rejected below.
         if recorded_format != Some(users::StoreFormat::Encrypted) {
-            let migrated = db.migrate_legacy_with(&crypto::EmbeddingCipher::new(dek))?;
+            let migrated = match db.migrate_legacy_with(&crypto::EmbeddingCipher::new(dek)) {
+                Err(error) if !retry_may_help(&error) => {
+                    stop_until_fixed(format!("无法加密已有模板：{error:#}"))
+                }
+                result => result?,
+            };
             if migrated > 0 {
                 info!(migrated, "已将现有模板绑定到验证所属用户的 TPM 加密格式");
             }
         }
-        if let Err(e) = db.require_bound_templates() {
-            storage_blocked(e);
+        match db.require_bound_templates() {
+            Err(error) if !retry_may_help(&error) => stop_until_fixed(format!("{error:#}")),
+            result => result?,
         }
     }
 
@@ -358,6 +408,28 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
         rt_handle: tokio::runtime::Handle::current(),
     };
 
+    if fetch_ir_liveness {
+        let inference = inference.clone();
+        daemon::start_optional_model_fetch(
+            &daemon.rt_handle,
+            &daemon::IR_LIVENESS_FETCH,
+            daemon.ir_liveness.clone(),
+            daemon::IR_LIVENESS_LOAD_FAILED,
+            move || daemon::load_ir_liveness(&inference),
+        );
+    }
+    if fetch_eye_state {
+        daemon::start_optional_model_fetch(
+            &daemon.rt_handle,
+            &daemon::EYE_STATE_FETCH,
+            daemon.eye_state.clone(),
+            daemon::EYE_STATE_LOAD_FAILED,
+            move || daemon::load_eye_state(&inference),
+        );
+    }
+
+    daemon::watch_deleted_accounts(daemon.db.clone(), daemon.duress_lockout.clone());
+
     info!(elapsed = ?t_load.elapsed(), "模型和用户数据库已加载");
 
     let conn = Builder::system()
@@ -401,7 +473,33 @@ async fn run(mut config: Config, mut config_file: Option<Vec<u8>>) -> anyhow::Re
 
 #[cfg(test)]
 mod tests {
-    use super::ir_misconfig_diagnostic;
+    use super::{ir_misconfig_diagnostic, retry_may_help};
+    use gaze_core::config::Config;
+
+    #[test]
+    fn a_malformed_config_is_not_worth_retrying() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        for contents in [
+            b"[security\n".as_slice(),
+            b"[cameras]\nrgb = 3\n",
+            b"[security]\nlevel = \"\xff\"\n",
+        ] {
+            std::fs::write(&path, contents).unwrap();
+            let error = Config::load_from(path.to_str().unwrap()).unwrap_err();
+            assert!(!retry_may_help(&error), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_is_worth_retrying() {
+        let error = anyhow::Error::from(std::io::Error::from_raw_os_error(libc::EIO))
+            .context("reading the config");
+        assert!(retry_may_help(&error));
+        assert!(!retry_may_help(&anyhow::anyhow!(
+            "template cannot be decrypted"
+        )));
+    }
 
     fn no_resolve(_: &str) -> Option<String> {
         None
