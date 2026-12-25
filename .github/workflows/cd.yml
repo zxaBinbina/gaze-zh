@@ -546,6 +546,7 @@ jobs:
             dist/packages/copr-target.env
 
   build-nix-cache:
+    if: github.repository == 'GunduLabs/gaze'
     name: Build Nix cache (${{ matrix.system }})
     runs-on: ${{ matrix.runner }}
     env:
