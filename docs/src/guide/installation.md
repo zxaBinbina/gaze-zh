@@ -96,7 +96,7 @@ sha256sum -c SHA256SUMS
 按包内中文 `README.md` 的准确文件名安装。以下以 Fedora 的 KDE 方案为例：
 
 ```sh
-sudo dnf install ./gaze-zh-0.7.0-2.x86_64.rpm ./gaze-zh-gui-0.7.0-2.x86_64.rpm ./gaze-zh-kde-0.7.0-2.x86_64.rpm
+sudo dnf install ./gaze-zh-0.7.0-3.x86_64.rpm ./gaze-zh-gui-0.7.0-3.x86_64.rpm ./gaze-zh-kde-0.7.0-3.x86_64.rpm
 ```
 
 Ubuntu 用 `sudo apt install ./<文件名>.deb`，openSUSE 用 `sudo zypper install ./<文件名>.rpm`，Arch 用 `sudo pacman -U ./<文件名>.pkg.tar.zst`。每次选择当前需要的组件，不要一次安装全部桌面集成。

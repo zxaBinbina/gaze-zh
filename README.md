@@ -26,7 +26,7 @@ Gaze 在本机完成 RGB／红外人脸识别与活体检测，通过 PAM 接入
 
 本仓库基于 [GunduLabs/gaze](https://github.com/GunduLabs/gaze)，持续合并上游，并保留中文界面、PAM 提示及 KRDP 登录兼容逻辑。KRDP 6.7.5 画面冻结修复的历史构建说明见 [docs/krdp-fix.md](docs/krdp-fix.md)。
 
-当前版本 **v0.7.0-zh.2**（软件包 `0.7.0-2`），已同步上游 [f4191c1](https://github.com/GunduLabs/gaze/commit/f4191c1)。本版改进 RGB 和红外摄像头采集，减少 GNOME 升级时的设置重载，支持 Omarchy 4.6.0 至 4.6.3，补齐硬件诊断和安装、卸载提示的中文翻译。[本版更新说明](docs/releases/v0.7.0-zh.2.md)
+当前版本 **v0.7.0-zh.3**（软件包 `0.7.0-3`），已同步上游 [f4191c1](https://github.com/GunduLabs/gaze/commit/f4191c1)。本版改进 RGB 和红外摄像头采集，减少 GNOME 升级时的设置重载，支持 Omarchy 4.6.0 至 4.6.3，补齐硬件诊断和安装、卸载提示的中文翻译。[本版更新说明](docs/releases/v0.7.0-zh.3.md)
 
 ## 下载与安装
 
@@ -70,7 +70,7 @@ ARM64（AArch64）与 x86_64（amd64）分别打包，不混放在同一下载�
 
 `gaze-zh` 核心包与 GUI、桌面集成的文件不重复。标准发行包保留中文提示与 KRDP 登录兼容逻辑，但不包含 Fedora 44 专用的 KRDP 6.7.5 私有修复库；该历史合并包的构建方式单列于 [KRDP 文档](docs/krdp-fix.md)。
 
-中文版采用独立版本号，可从旧版升级至 `0.7.0-2`；升级无需清空人脸数据。[本版更新说明](docs/releases/v0.7.0-zh.2.md)
+中文版采用独立版本号，可从旧版升级至 `0.7.0-3`；升级无需清空人脸数据。[本版更新说明](docs/releases/v0.7.0-zh.3.md)
 
 上游安装器和上游软件源提供原版 Gaze。安装中文版请使用上述下载入口或以下命令。
 
