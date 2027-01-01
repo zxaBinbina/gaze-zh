@@ -363,7 +363,7 @@ msgstr "الكاميرا الأساسية"
 msgid "None"
 msgstr "بدون"
 
-msgid "None (IR only)"
+msgid "无（仅红外）"
 msgstr "بدون (الأشعة تحت الحمراء فقط)"
 
 msgid "Could not list cameras"
@@ -651,79 +651,79 @@ msgstr "فشل تحميل الإعدادات: {error}"
 msgid "Settings stay locked: {error}"
 msgstr "ستبقى الإعدادات مقفلة: {error}"
 
-msgid "Low"
+msgid "低"
 msgstr "منخفض"
 
-msgid "Medium"
+msgid "中"
 msgstr "متوسط"
 
-msgid "High"
+msgid "高"
 msgstr "مرتفع"
 
-msgid "Maximum"
+msgid "最高"
 msgstr "الأقصى"
 
-msgid "Custom"
+msgid "自定义"
 msgstr "مخصّص"
 
-msgid "Standard"
+msgid "标准"
 msgstr "قياسي"
 
-msgid "Accurate"
+msgid "精确"
 msgstr "دقيق"
 
-msgid "Default"
+msgid "默认"
 msgstr "الافتراضي"
 
-msgid "Or"
+msgid "任一匹配"
 msgstr "إحداهما تكفي"
 
-msgid "Fallback on dark"
+msgid "暗光时回退"
 msgstr "كلتاهما، أو الأشعة تحت الحمراء وحدها في الظلام"
 
-msgid "And"
+msgid "全部匹配"
 msgstr "كلتاهما معًا"
 
-msgid "Never (capture RGB, then IR)"
+msgid "从不（先 RGB，后红外）"
 msgstr "أبدًا (التقاط RGB ثم الأشعة تحت الحمراء)"
 
-msgid "Auto (parallel when the camera allows it)"
+msgid "自动（摄像头允许时并行）"
 msgstr "تلقائي (معًا إذا سمحت الكاميرا بذلك)"
 
-msgid "Always (capture RGB and IR at once)"
+msgid "始终（同时采集 RGB 与红外）"
 msgstr "دائمًا (التقاط RGB والأشعة تحت الحمراء في الوقت نفسه)"
 
-msgid "All face authentication (including sudo)"
+msgid "所有人脸认证（含 sudo）"
 msgstr "كل عمليات الاستيثاق بالوجه (بما فيها sudo)"
 
-msgid "Screen lockers only"
+msgid "仅锁屏"
 msgstr "شاشات القفل فقط"
 
-msgid "Automatic (NPU)"
+msgid "自动（NPU）"
 msgstr "تلقائي (NPU)"
 
-msgid "Face the camera"
+msgid "请正对摄像头"
 msgstr "واجه الكاميرا"
 
-msgid "Tilt your face slightly up"
+msgid "请稍微抬头"
 msgstr "ارفع وجهك قليلًا"
 
-msgid "Tilt your face slightly down"
+msgid "请稍微低头"
 msgstr "اخفض وجهك قليلًا"
 
-msgid "Turn your face slightly left"
+msgid "请稍微向左转头"
 msgstr "أدر وجهك قليلًا إلى اليسار"
 
-msgid "Turn your face slightly right"
+msgid "请稍微向右转头"
 msgstr "أدر وجهك قليلًا إلى اليمين"
 
-msgid "Database error during enrollment"
+msgid "录入时发生数据库错误"
 msgstr "خطأ في قاعدة البيانات أثناء التسجيل"
 
-msgid "Camera error during enrollment"
+msgid "录入时发生摄像头错误"
 msgstr "خطأ في الكاميرا أثناء التسجيل"
 
-msgid "Enrollment cancelled"
+msgid "录入已取消"
 msgstr "أُلغي التسجيل"
 
 msgid "Captured"
