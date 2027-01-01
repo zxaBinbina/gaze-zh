@@ -248,10 +248,10 @@ pub(super) fn write_gdm_face_auth(enabled: bool) -> fdo::Result<bool> {
         if let Some(parent) = path.parent()
             && !parent.is_dir()
         {
-            create_shared_dir(parent).map_err(|e| gdm_override_error("create", parent, e))?;
+            create_shared_dir(parent).map_err(|e| gdm_override_error("创建", parent, e))?;
         }
         write_shared_file(path, GDM_DCONF_OVERRIDE_CONTENT)
-            .map_err(|e| gdm_override_error("write", path, e))?;
+            .map_err(|e| gdm_override_error("写入", path, e))?;
     } else if path.exists() {
         std::fs::remove_file(path).map_err(|e| gdm_override_error("移除", path, e))?;
     }
@@ -267,7 +267,7 @@ pub(super) fn write_gdm_face_auth(enabled: bool) -> fdo::Result<bool> {
                 status.code().unwrap_or(-1)
             )));
         }
-        share_compiled_db(&compiled).map_err(|e| gdm_override_error("share", &compiled, e))?;
+        share_compiled_db(&compiled).map_err(|e| gdm_override_error("共享", &compiled, e))?;
     }
 
     // GDM's own user db outranks the system db the override lives in.

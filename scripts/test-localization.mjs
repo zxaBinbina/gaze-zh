@@ -252,3 +252,10 @@ test('NPU fallback, Omarchy rescan and RPM failures stay Chinese', async () => {
     assert.match(removal, /无法将 authselect 恢复/);
     assert.doesNotMatch(removal, /Gaze Notice|Could not switch/);
 });
+
+test('GDM override errors use Chinese action names in daemon responses', async () => {
+    const source = await read('crates/gazed/src/daemon/config.rs');
+    const actions = [...source.matchAll(/gdm_override_error\("([^"]+)"/g)];
+    assert.ok(actions.length >= 4);
+    for (const [, action] of actions) assert.match(action, /[\u4e00-\u9fff]/);
+});
