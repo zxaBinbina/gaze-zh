@@ -98,8 +98,8 @@ unlocked_status() {
 
 enable_plugin() {
 	unlocked_status
-	compatible || fail '此 Omarchy 版本需要审核。受支持的基准版本为 4.6.0。'
-	pam_ready || fail '请重新安装 gaze-omarchy：其专用人脸 PAM 服务缺失或已被修改。'
+	compatible || fail '此 Omarchy 版本需要审核。受支持的基准版本为 4.6.0 至 4.6.3。'
+	pam_ready || fail '请重新安装 gaze-zh-omarchy：其专用人脸 PAM 服务缺失或已被修改。'
 	catalog=$(run omarchy plugin list --json) || fail '无法查询 Omarchy 插件列表。'
 	printf '%s\n' "$catalog" | jq -e 'type == "array"' >/dev/null || fail '插件列表无效。'
 	if printf '%s\n' "$catalog" | jq -e --arg id "$PLUGIN_ID" \
@@ -112,11 +112,26 @@ enable_plugin() {
 		mkdir -p "$(dirname "$PLUGIN_LINK")"
 		ln -s "$SOURCE" "$PLUGIN_LINK"
 	fi
+	run omarchy-shell shell rescanPlugins || fail '无法重新扫描 Omarchy 插件。'
+	wait_for_plugin || fail 'Omarchy 未找到 Gaze 插件，请再次运行 gaze-omarchy enable。'
 	run omarchy plugin enable "$PLUGIN_ID" || fail '启用插件失败。运行 gaze-omarchy disable 以恢复原版锁屏。'
 	# Recheck before restarting an authentication service.
 	unlocked_status
 	run omarchy restart shell || fail '请在解锁状态下重启 Omarchy shell 以加载插件。'
 	printf 'Gaze Omarchy 锁屏已启用。使用 gaze add-face default 录入，然后运行 gaze test。\n'
+}
+
+wait_for_plugin() {
+	remaining=20
+	while [ "$remaining" -gt 0 ]; do
+		if catalog=$(run omarchy plugin list --json 2>/dev/null) &&
+			printf '%s\n' "$catalog" | jq -e --arg id "$PLUGIN_ID" 'any(.[]; .id == $id)' >/dev/null; then
+			return 0
+		fi
+		remaining=$((remaining - 1))
+		sleep 0.2
+	done
+	return 1
 }
 
 wait_for_stock() {
@@ -143,7 +158,7 @@ disable_plugin() {
 	run omarchy plugin disable "$PLUGIN_ID" || fail '无法禁用 Gaze；已保留插件链接。'
 	run omarchy plugin enable omarchy.lock || fail '无法启用原版锁屏；已保留插件链接。'
 	unlocked_status
-	run omarchy restart shell || fail '删除 gaze-omarchy 前，请在解锁状态下重启 shell。'
+	run omarchy restart shell || fail '删除 gaze-zh-omarchy 前，请在解锁状态下重启 shell。'
 	wait_for_stock || fail '原版锁屏尚未加载；已保留 Gaze 插件链接。'
 	rm "$PLUGIN_LINK"
 	printf "已恢复 Omarchy 原版锁屏。Gaze 录入数据已保留。\n"
@@ -156,8 +171,8 @@ issue() {
 
 doctor() {
 	doctor_failed=0
-	compatible || issue 'Omarchy 主程序与已审核的基准版本不同；请更新 gaze-omarchy。'
-	pam_ready || issue '专用人脸 PAM 缺失、被修改或不可信；请重新安装 gaze-omarchy。'
+	compatible || issue 'Omarchy 主程序与已审核的基准版本不同；请更新 gaze-zh-omarchy。'
+	pam_ready || issue '专用人脸 PAM 缺失、被修改或不可信；请重新安装 gaze-zh-omarchy。'
 	enrolled || issue '尚未录入或守护进程不可用；请运行 gaze add-face default 和 gaze test。'
 	owns_link || issue '当前用户未安装插件；请在解锁状态下运行 gaze-omarchy enable。'
 	catalog=$(run omarchy plugin list --json 2>/dev/null) || catalog=

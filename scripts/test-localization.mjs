@@ -237,3 +237,18 @@ test('KDE Face method help and dinit refusal notices are Chinese', async () => {
     assert.match(removal, /密码仍可使用/);
     assert.doesNotMatch(removal, /Passwords keep working/);
 });
+
+test('NPU fallback, Omarchy rescan and RPM failures stay Chinese', async () => {
+    const doctor = await read('crates/gaze-cli/src/doctor/acceleration.rs');
+    const runtime = await read('crates/gaze-vision/src/inference/runtime.rs');
+    assert.match(doctor, /XDNA 1.*暂不支持/);
+    assert.match(runtime, /暂不支持 AMD XDNA 1.*改用 CPU/);
+    const omarchy = await read('integrations/omarchy/gaze-omarchy');
+    assert.match(omarchy, /rescanPlugins .*无法重新扫描/);
+    assert.match(omarchy, /wait_for_plugin .*未找到/);
+    const install = await read('packaging/scriptlets/postinst-rpm.sh');
+    assert.match(install, /无法加载 gaze-gdm-camera SELinux 策略/);
+    const removal = await read('packaging/scriptlets/prerm-rpm.sh');
+    assert.match(removal, /无法将 authselect 恢复/);
+    assert.doesNotMatch(removal, /Gaze Notice|Could not switch/);
+});

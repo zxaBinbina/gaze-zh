@@ -91,7 +91,7 @@ jobs:
           build-deps: "false"
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
         with:
           tool: cargo-audit
 
@@ -186,7 +186,16 @@ jobs:
         with:
           node-version: "26.15.1"
 
+      - name: Restore upstream sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .upstream-cache
+          key: upstream-gnome-${{ hashFiles('scripts/test-gnome.mjs', 'scripts/upstream.mjs') }}
+          restore-keys: upstream-gnome-
+
       - name: Test supported GNOME Shell versions
+        env:
+          GAZE_UPSTREAM_CACHE: .upstream-cache
         run: node scripts/test-gnome.mjs
 
   kde:
@@ -208,11 +217,25 @@ jobs:
       - name: Test KCM navigation
         run: node scripts/test-kcm.mjs
 
+      - name: Identify week
+        id: week
+        run: echo "id=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # KDE sources follow live distribution branches, so refresh the saved copy weekly.
+      - name: Restore upstream sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .upstream-cache
+          key: upstream-kde-${{ steps.week.outputs.id }}-${{ hashFiles('scripts/test-kde.mjs', 'scripts/upstream.mjs') }}
+          restore-keys: upstream-kde-
+
       - name: Test supported KDE distributions
         run: node scripts/test-kde.mjs scripts/fixtures/kde
 
       - name: Test current KDE distribution sources
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_live_kde }}
+        env:
+          GAZE_UPSTREAM_CACHE: .upstream-cache
         run: node scripts/test-kde.mjs
 
   cinnamon:
@@ -231,7 +254,16 @@ jobs:
         with:
           node-version: "26.15.1"
 
+      - name: Restore upstream sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .upstream-cache
+          key: upstream-cinnamon-${{ hashFiles('scripts/test-cinnamon.mjs', 'scripts/upstream.mjs') }}
+          restore-keys: upstream-cinnamon-
+
       - name: Test supported Cinnamon versions
+        env:
+          GAZE_UPSTREAM_CACHE: .upstream-cache
         run: node scripts/test-cinnamon.mjs
 
   package:

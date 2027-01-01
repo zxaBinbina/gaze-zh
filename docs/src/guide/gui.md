@@ -4,7 +4,7 @@
 # 图形界面指南
 
 ::: tip KDE Plasma
-安装 `gaze-kde` 后，系统设置中会出现原生 Gaze 页面。详见 [KDE 指南](/guide/kde#system-settings)。
+安装 `gaze-zh-kde` 后，系统设置中会出现原生 Gaze 页面。详见 [KDE 指南](/guide/kde#system-settings)。
 :::
 
 运行 `gaze-gui`。“设置清单”依次提供摄像头、录入人脸、测试识别和桌面集成入口。本次会话完成的步骤会标记为已完成。识别结果保留到下一次测试，后台重启时界面会自动重连。
@@ -42,7 +42,7 @@
 
 ## 界面语言 {#language}
 
-中文版 GTK 界面沿用桌面语言中的可用翻译。桌面语言为英语或没有对应翻译时，默认显示简体中文。可使用 `GAZE_GUI_LANG=zh_CN gaze-gui` 明确选择简体中文，或使用 `GAZE_GUI_LANG=en gaze-gui` 显示英文界面。后台诊断和命令行输出使用中文。
+中文版 GTK 界面沿用桌面语言中的可用翻译，本版新增阿拉伯语。桌面语言为英语或没有对应翻译时，默认显示简体中文。可使用 `GAZE_GUI_LANG=zh_CN gaze-gui` 明确选择简体中文，或使用 `GAZE_GUI_LANG=en gaze-gui` 显示英文界面。后台诊断和命令行输出使用中文。
 
 ## 常用操作 {#common-tasks}
 

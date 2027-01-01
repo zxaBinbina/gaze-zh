@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Gundu Labs
+# SPDX-License-Identifier: GPL-3.0-or-later
+[gaze-zh]
+name=Gaze 中文版 - Fedora $releasever - $basearch
+baseurl=https://zxabinbina.github.io/gaze-zh/rpm/fedora/$releasever/$basearch/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/gaze-zh.asc
+includepkgs=gaze-zh,gaze-zh-*

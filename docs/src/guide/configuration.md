@@ -127,7 +127,7 @@ device = "npu"
 | Provider | Devices | Behavior |
 | --- | --- | --- |
 | `cpu` | `cpu` | Bundled ONNX Runtime CPU inference (default) |
-| `auto` | `npu` | Select Intel (`intel_vpu`) or AMD (`amdxdna`) from the bound NPU driver |
+| `auto` | `npu` | 根据绑定的 NPU 驱动选择 Intel（`intel_vpu`）或 AMD（`amdxdna`，[XDNA 1](/guide/acceleration#phoenix-and-hawk-point-xdna-1) 除外） |
 | `openvino` | `cpu`, `gpu`, `npu` | Use the installed Intel OpenVINO runtime |
 | `vitis` | `npu` | Use the installed AMD Ryzen AI/Vitis AI runtime |
 

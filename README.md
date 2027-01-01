@@ -26,15 +26,32 @@ Gaze 在本机完成 RGB／红外人脸识别与活体检测，通过 PAM 接入
 
 本仓库基于 [GunduLabs/gaze](https://github.com/GunduLabs/gaze)，持续合并上游，并保留中文界面、PAM 提示及 KRDP 登录兼容逻辑。KRDP 6.7.5 画面冻结修复的历史构建说明见 [docs/krdp-fix.md](docs/krdp-fix.md)。
 
-当前源码版本为 **0.7.0**，已同步上游 `c6b522b`（含 `v0.7.0` 及后续依赖更新）。本版包含 PAM 超时与密码回退修复、Plasma 6.8 人脸解锁入口、dinit 支持、账户删除后模板清理和摄像头兼容性改进。中文界面、认证提示、独立包名、升级设置保留及 KRDP 登录兼容逻辑继续保留；终端中文表格按显示宽度对齐。命令名称、配置键值和 JSON 字段保持兼容。
-
-本版变更详见 [v0.7.0 中文版说明](docs/releases/v0.7.0-zh.md)。
+当前版本 **v0.7.0-zh.2**（软件包 `0.7.0-2`），已同步上游 [f4191c1](https://github.com/GunduLabs/gaze/commit/f4191c1)。本版改进 RGB 和红外摄像头采集，减少 GNOME 升级时的设置重载，支持 Omarchy 4.6.0 至 4.6.3，补齐硬件诊断和安装、卸载提示的中文翻译。[本版更新说明](docs/releases/v0.7.0-zh.2.md)
 
 ## 下载与安装
 
+### APT 与 DNF 软件源
+
+[公开软件源](https://zxabinbina.github.io/gaze-zh/) 支持 Ubuntu 24.04、Linux Mint 22 及 Fedora 44/45。首次运行以下命令添加签名源，需要 curl 和 GnuPG。用其他方式安装过中文版的用户也可添加源并升级。
+
+```sh
+curl -fsSLO https://zxabinbina.github.io/gaze-zh/setup.sh && sh setup.sh
+```
+
+| 系统 | 安装核心包和 GUI | 仅下载核心包 | 后续升级 |
+| --- | --- | --- | --- |
+| Ubuntu 24.04 / Mint 22 | `sudo apt update && sudo apt install gaze-zh gaze-zh-gui` | `apt download gaze-zh` | `sudo apt update && sudo apt upgrade` |
+| Fedora 44 / 45 | `sudo dnf install gaze-zh gaze-zh-gui` | `dnf download gaze-zh` | `sudo dnf upgrade --refresh 'gaze-zh*'` |
+
+**Fedora GNOME** 从 0.7.0-1 或更早版本升级时，旧包的清理脚本可能导致桌面退出。请先保存工作、注销桌面，再按 Ctrl+Alt+F3 切换到文本控制台登录并升级。
+
+只用命令行可省略 `gaze-zh-gui`。桌面集成请按需加装，例如 KDE 用户追加 `gaze-zh-kde`。详见[软件源签名指纹、架构和停用方法](docs/src/guide/installation.md)。
+
+### 独立安装包
+
 [最新发行版](https://github.com/zxaBinbina/gaze-zh/releases/latest) · [中文安装指南](https://zxabinbina.cc.cd/projects/gaze/guide/installation)
 
-本版为 **v0.7.0-zh**：软件版本 `0.7.0`、安装包修订号 `1`。附件按发行版和 CPU 架构整理为八个压缩包，另附 `SHA256SUMS`；每份包含核心程序、GUI、KDE、GNOME、Cinnamon、Hyprlock、Omarchy 七个独立组件。
+附件按发行版和 CPU 架构整理为八个压缩包，另附 `SHA256SUMS`；每份包含核心程序、GUI、KDE、GNOME、Cinnamon、Hyprlock、Omarchy 七个独立组件。
 
 | 附件标识                     | 构建环境 / 架构                           | 内含格式       |
 | ---------------------------- | ----------------------------------------- | -------------- |
@@ -53,7 +70,7 @@ ARM64（AArch64）与 x86_64（amd64）分别打包，不混放在同一下载�
 
 `gaze-zh` 核心包与 GUI、桌面集成的文件不重复。标准发行包保留中文提示与 KRDP 登录兼容逻辑，但不包含 Fedora 44 专用的 KRDP 6.7.5 私有修复库；该历史合并包的构建方式单列于 [KRDP 文档](docs/krdp-fix.md)。
 
-中文版采用独立版本号，可从旧版升级至 `0.7.0-1`；升级无需清空人脸数据。[本版更新说明](docs/releases/v0.7.0-zh.md)
+中文版采用独立版本号，可从旧版升级至 `0.7.0-2`；升级无需清空人脸数据。[本版更新说明](docs/releases/v0.7.0-zh.2.md)
 
 上游安装器和上游软件源提供原版 Gaze。安装中文版请使用上述下载入口或以下命令。
 

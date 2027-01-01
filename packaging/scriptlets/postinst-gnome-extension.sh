@@ -57,14 +57,8 @@ ensure_greeter_dconf_profile gdm /usr/share/gaze/dconf-profile-gdm || true
 ensure_greeter_dconf_profile Debian-gdm "" || true
 
 if [ -d /run/systemd/system ]; then
-    dconf update >/dev/null 2>&1 || true
-    glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
-
-    if [ -f /usr/share/gaze/gaze-gdm-camera.pp ] && command -v semodule >/dev/null 2>&1; then
-        if ! semodule -i /usr/share/gaze/gaze-gdm-camera.pp >/dev/null 2>&1; then
-            echo "gaze：无法加载 gaze-gdm-camera SELinux 策略；" >&2
-            echo "gaze：请运行以下命令，才能在 GDM 登录界面使用人脸认证" >&2
-            echo "gaze:   sudo semodule -i /usr/share/gaze/gaze-gdm-camera.pp" >&2
-        fi
+    if [ -d /etc/dconf/db/gdm.d ]; then
+        dconf compile /etc/dconf/db/gdm /etc/dconf/db/gdm.d >/dev/null 2>&1 || true
     fi
+    glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
 fi

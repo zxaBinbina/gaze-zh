@@ -183,6 +183,18 @@ If `/etc/gaze/config.toml.pacsave` exists, restore your settings from it. The
 AUR packages install under the names `gaze-bin` and `gaze-gui-bin`, which do not
 collide, so this cannot happen again once you are on them.
 
+### Fedora 升级时 GNOME 卡死或退出 {#gnome-freezes-or-logs-you-out-during-a-package-upgrade-fedora}
+
+从 0.7.0-1 或更早版本升级时，旧包清理脚本会反复刷新所有 GNOME 会话的设置，可能导致桌面卡住一两分钟，甚至 GNOME Shell 崩溃。若在桌面终端中运行 DNF，升级也可能中断。
+
+0.7.0-2 已修复此问题，但首次升级仍会执行一次旧脚本。请保存工作、注销桌面，按 `Ctrl+Alt+F3` 切换到文本控制台，登录后运行：
+
+```bash
+sudo dnf upgrade --refresh
+```
+
+若先前升级中断，用 `dnf check --duplicates` 查看是否重复安装了多个版本。
+
 ### Installer reports library versions the repositories do not provide (Arch-compatible) {#aur-library-versions}
 
 The AUR packages are built against current Arch Linux libraries, and OpenCV's

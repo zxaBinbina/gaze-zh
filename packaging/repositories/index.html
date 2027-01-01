@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Gundu Labs -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gaze 中文版软件源</title>
+<style>
+:root{color-scheme:light dark;font:17px/1.75 system-ui,sans-serif}
+body{max-width:46rem;margin:6vh auto;padding:0 1.2rem}
+h1,h2{line-height:1.3} h2{font-size:1.2rem;margin-top:2rem}
+pre{padding:1rem;background:#8882;overflow:auto;border-radius:.5rem}
+code{overflow-wrap:anywhere} a{color:light-dark(#005cac,#83ccff)}
+</style>
+<h1>Gaze 中文版软件源</h1>
+<p>适用于 Ubuntu 24.04、Linux Mint 22 和 Fedora 44/45。首次运行需要 curl、GnuPG 和管理员权限。<a href="https://github.com/zxaBinbina/gaze-zh/blob/main/docs/src/guide/installation.md">安装与升级说明</a> · <a href="https://github.com/zxaBinbina/gaze-zh/releases/latest">其他系统下载</a></p>
+<p>首次安装请保留密码登录。Fedora GNOME 从 0.7.0-1 或更早版本升级时，请保存工作并退出桌面，通过 Ctrl+Alt+F3 切换到文本控制台操作。</p>
+<h2>首次添加软件源</h2>
+<pre>curl -fsSLO https://zxabinbina.github.io/gaze-zh/setup.sh &amp;&amp; sh setup.sh</pre>
+<p><a href="gaze-zh.asc">签名公钥</a>指纹 <code>42EB FFF8 6B0D 0E51 E3B8 F1D1 703B 1A76 B7B9 2FD5</code></p>
+<h2>Ubuntu 24.04 和 Linux Mint 22</h2>
+<pre>sudo apt update &amp;&amp; sudo apt install gaze-zh gaze-zh-gui</pre>
+<p>以后可用 <code>sudo apt update &amp;&amp; sudo apt upgrade</code> 随系统升级。仅下载核心包用 <code>apt download gaze-zh</code>。</p>
+<h2>Fedora 44 和 45</h2>
+<pre>sudo dnf install gaze-zh gaze-zh-gui</pre>
+<p>以后可用 <code>sudo dnf upgrade --refresh 'gaze-zh*'</code> 更新。仅下载核心包用 <code>dnf download gaze-zh</code>。</p>
+<p>只用命令行可省略 gaze-zh-gui。首次安装后运行 <code>gaze setup</code>。桌面集成请按安装说明另选对应组件。</p>
+</html>

@@ -427,6 +427,22 @@ The harness simulates native widgets, GObject signals, and D-Bus. Test actual
 GDM login, lock screen unlock, and Polkit prompts in a GNOME desktop session
 before treating a new Shell release as fully verified.
 
+### 缓存上游测试文件 {#caching-upstream-downloads}
+
+GNOME、KDE 和 Cinnamon 测试会重试下载。设置 `GAZE_UPSTREAM_CACHE` 可在多次运行间保留下载文件。固定版本直接读取缓存，滚动分支每次重新下载，站点不可用时显示警告并使用缓存。
+
+```bash
+GAZE_UPSTREAM_CACHE=.upstream-cache node scripts/test-kde.mjs
+```
+
+离线检查可运行 `node scripts/test-kde.mjs scripts/fixtures/kde`。要更新快照，请用 `node scripts/test-kde.mjs --download <空目录>`，比对来源和校验和后再替换。
+
+### 发布中文版软件源
+
+中文版标签使用 `v主版本.次版本.补丁号-zh`，同一上游版本再次发布时依次追加 `.2`、`.3`。标签末尾的数字会写入软件包修订号。发布前须准备对应的 `docs/releases/<标签>.md`。
+
+`packages.yml` 在完整发行包发布后从同一批构建产物生成软件源。签名步骤从 GitHub Actions 密钥 `GAZE_ZH_REPO_SIGNING_KEY` 导入独立的 OpenPGP 私钥，在临时目录生成并校验签名。只有公钥、源配置、签名、索引和软件包会发布到 GitHub Pages。更换密钥时同步更新生成脚本、配置脚本和文档中的指纹，并通知已添加源的用户。
+
 ## Iterating on the Cinnamon extension
 
 The extension source lives in `integrations/cinnamon/`. Cinnamon reads its settings

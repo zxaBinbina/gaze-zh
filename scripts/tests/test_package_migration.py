@@ -87,7 +87,7 @@ class PackageMigration(unittest.TestCase):
         self.assertEqual(original.read_text(), 'enable-face-authentication=false\n')
         self.assertEqual(original.stat().st_mode & 0o777, 0o640)
         self.assertEqual((overrides / '00-gaze-defaults').read_text(), 'new package defaults\n')
-        self.assertEqual(self.calls.read_text().splitlines(), ['update'])
+        self.assertEqual(self.calls.read_text().splitlines(), [f'compile {overrides.with_name("gdm")} {overrides}'])
         self.assertFalse((self.root / 'gaze-zh-gnome-migration').exists())
 
 

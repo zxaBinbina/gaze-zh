@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/gundulabs/gaze",
   "tag": "v0.7.0",
-  "commit": "c6b522b69cbad607a23efc33ffa8709b07259a3b",
+  "commit": "f4191c183d46ec788c49c6fed98b6b7799021d98",
   "license": "GPL-3.0-or-later",
   "patch_order": [
     "patches/0001-zh-cn-pam.patch",

@@ -3,24 +3,17 @@
 
 # Omarchy
 
-The `gaze-omarchy` package integrates Gaze with Omarchy's Quickshell lock screen.
-It provides separate face, password and fingerprint PAM conversations. A face
-failure leaves the screen locked and password input available throughout the scan.
+`gaze-zh-omarchy` 为 Omarchy 的 Quickshell 锁屏提供独立的人脸、密码和指纹 PAM 会话。扫描期间可以输入密码，人脸识别失败时屏幕保持锁定。
 
-Gaze 支持 Omarchy **4.6.0**。启用时会检查 shell 文件兼容性。使用 hyprlock 的早期版本请参考[Hyprland 指南](/guide/hyprland)。
+Gaze 支持 Omarchy **4.6.0 至 4.6.3**。启用前会校验 shell 文件。更早使用 hyprlock 的版本请参阅 [Hyprland 指南](/guide/hyprland)。
 
-不再支持 Omarchy 4.5.x 和 4.0.x。如果旧版中已启用 Gaze 锁屏，请先更新 Omarchy，再更新 `gaze-omarchy`；或先运行 `gaze-omarchy disable` 恢复原版锁屏。插件面向 4.6.0，无法在旧版 shell 中加载。
+插件无法在 Omarchy 4.5.x 和 4.0.x 上加载。如果旧版已启用 Gaze 锁屏，请先升级 Omarchy，再更新 `gaze-zh-omarchy`；也可先运行 `gaze-omarchy disable` 恢复原版锁屏。
 
-## Install and enable
+## 安装与启用 {#install-and-enable}
 
-The [installer](/guide/installation) detects Omarchy running under Hyprland,
-selects the Omarchy integration package and invokes `gaze-omarchy enable` as the
-desktop user. It does not edit `hyprlock.conf` on Quickshell Omarchy.
-
-Install manually on Arch with:
+在[安装器](/guide/installation)中选择 Omarchy 组件，或手动安装匹配的 `gaze-zh` 和 `gaze-zh-omarchy`。在已解锁的桌面以普通用户运行以下命令，无需 sudo。已有档案和摄像头、安全设置会继续使用，无需重复录入。
 
 ```bash
-yay -S --needed gaze-bin gaze-gui-bin gaze-omarchy-bin
 gaze config
 gaze add-face default
 gaze test
@@ -28,98 +21,44 @@ gaze-omarchy enable
 gaze-omarchy doctor
 ```
 
-These commands are run from your unlocked desktop, without sudo. Enroll at your
-normal working distance and follow Gaze's guided head movements. Existing Gaze
-enrollments and camera/security configuration are reused.
+在日常使用距离按提示转动头部。启用时，程序检查桌面已解锁、密码 PAM 服务已配置，并将 `/usr/share/gaze/omarchy` 链接到当前用户的插件目录。程序重新扫描插件，找到 `com.gundulabs.gaze.lock` 后启用它并重启 shell。如果已使用其他自定义锁屏插件，请先禁用。目标位置已有的无关目录会保留。
 
-The package installs its plugin under `/usr/share/gaze/omarchy`. Enablement links
-it into the current user's Omarchy plugin directory, enables
-`com.gundulabs.gaze.lock`, and restarts the shell only after checking that the
-desktop is unlocked and the password PAM service is configured. An existing
-custom lock plugin must be disabled first. Enablement preserves an unrelated
-directory at the Gaze plugin path.
+## 锁屏行为 {#lock-behavior}
 
-## Lock behavior
+- 锁屏生效三秒后自动扫描一次，给你留出离开的时间。若在此期间挂起（例如合盖），改为恢复后半秒扫描。
+- 唤醒由锁屏程序关闭的显示器时会再尝试一次。亮屏期间移动鼠标不会连续触发扫描。
+- 密码框为空时按回车重试，按 Esc 取消等待或正在进行的扫描。输入密码会取消排队的自动扫描。
+- 识别期间可以输入密码。后台会处理启动延迟与备用摄像头。超过 60 秒仍未结束时，插件会停止本次尝试。
+- 尝试期间屏幕保持点亮，人脸和密码错误分开显示。
+- 开启 `auth.require_confirmation_lock_screen` 后，人脸匹配还需按回车确认。插件仅响应 Gaze 的确认提示，不向人脸会话传送密码。收到 PAM 成功响应后才会解锁。
 
-- One automatic scan is queued after the session lock becomes secure, with a
-  three-second delay to give you time to step away. If the system suspends
-  during that delay, as when closing the lid locks the screen, the scan starts
-  half a second after the resume instead.
-- Waking a display blanked by the locker queues one fresh attempt. Ordinary
-  mouse movement while the display is awake does not continuously restart scans.
-- Enter on an empty password field retries. Escape cancels a queued or active
-  scan. Typing stops the queued automatic attempt.
-- Password input remains available during a face scan. Gaze ends
-  each scan itself, after any configured start delay and fallback cameras. The
-  plugin stops an attempt that is still running after 60 seconds.
-- The screen does not blank during a face attempt. Face failure text appears
-  separately from password errors.
-- If `auth.require_confirmation_lock_screen` is enabled, a recognized face
-  prompts for Enter. The plugin responds to Gaze's specific confirmation prompt;
-  it never forwards a password to the face conversation. PAM must still return
-  success before the screen unlocks.
+若已录入的人脸仍在画面内，延迟结束后可能立即解锁。需要主动确认时请在 `gaze config` 中启用上述选项。界面等待时间与后台启动延迟叠加。
 
-A visible enrolled face can unlock a newly locked session after the delay. For
-explicit confirmation, enable `auth.require_confirmation_lock_screen` in
-`gaze config`. The UI delay is additional to any configured daemon start delay.
+## 认证边界 {#authentication-boundary}
 
-## Authentication boundary
+插件使用组件提供的 `/etc/pam.d/gaze-omarchy-face`。只有 `pam_gaze.so` 成功时才能通过。未录入、后台错误和 `PAM_IGNORE` 均由 `pam_deny.so` 拒绝。账户被 `pam_faillock` 锁定时也会禁止人脸认证，但[人脸失败不计入密码失败次数](/guide/pam#face-only-gdm-lockout)。该服务不包含密码认证栈。就绪检查只通过系统总线调用 `HasEnrolledFaces`，不会开启摄像头或验证人脸。
 
-The plugin authenticates against `/etc/pam.d/gaze-omarchy-face`, which is owned by
-the Gaze Omarchy package. Only a successful `pam_gaze.so` result can authenticate
-this service; missing enrollment, daemon errors, and `PAM_IGNORE` fall through
-to `pam_deny.so`. A `pam_faillock` lockout blocks the face lane too, but a rejected
-face [does not count toward one](/guide/pam#face-only-gdm-lockout). The service
-does not include a password stack. Readiness uses
-`HasEnrolledFaces` over the system bus and does not open the camera or verify a face.
+识别、活体检测、模板存储、远程会话检查和合盖策略由系统后台负责。sudo 和 polkit 使用 [PAM 集成](/guide/pam)。RGB 和红外摄像头遵循 Gaze 设置。红外摄像头本身不提供深度信息，实际识别和防伪能力取决于设备、录入质量与策略，无法保证达到 Windows Hello 或 Face ID 的水平。
 
-Gaze's system daemon retains ownership of recognition, liveness, template
-storage, remote-session checks and lid policy. Sudo and polkit use
-[Gaze's PAM integration](/guide/pam).
-
-RGB and IR camera support follows your Gaze configuration. IR alone is not a
-depth sensor, and neither this plugin nor webcam liveness establishes Windows
-Hello/Face ID equivalence. Actual recognition and presentation-attack resistance
-depend on hardware, enrollment and policy.
-
-## Updates and diagnosis
+## 更新与诊断 {#updates-and-diagnosis}
 
 ```bash
 gaze doctor
 gaze-omarchy doctor
 ```
 
-These checks are read-only. The Omarchy check verifies host fingerprints,
-dedicated PAM rules and ownership, enrollment, plugin enablement and the running
-lock plugin identity/version. It does not use the public service map's `active`
-flag, since Omarchy hides authentication services there.
+以上检查只读。Omarchy 诊断会核对宿主文件指纹、专用 PAM 规则及所有权、录入状态、插件启用状态和正在运行的锁屏插件标识及版本。Omarchy 会隐藏认证服务，因此不能依赖公开服务表中的 `active` 标记。
 
-After updating Gaze, reload from your unlocked desktop with:
+升级前先在已解锁桌面运行 `gaze-omarchy disable`，升级后运行 `gaze-omarchy enable`。如果 Omarchy 升级更改了 shell 文件，兼容性检查会报告差异并停止扫描。请用密码解锁，更新组件后重新启用。
 
-```bash
-gaze-omarchy enable
-```
+## 禁用与卸载 {#disable-and-uninstall}
 
-If an Omarchy update changes the shell files, the compatibility check reports
-the difference and face scans stop. Unlock with your password and update
-`gaze-omarchy`. Run `gaze-omarchy enable` from your unlocked desktop to reload it.
-
-## Disable and uninstall
-
-From your unlocked desktop:
+在已解锁桌面运行：
 
 ```bash
 gaze-omarchy disable
 ```
 
-This enables the stock `omarchy.lock`, restarts the shell, checks that password
-PAM is ready and Gaze is no longer the active lock plugin, and removes only the
-package-owned symlink. Enrollments remain available to other Gaze clients.
+程序会恢复 `omarchy.lock`、重启 shell，检查密码 PAM 已就绪且 Gaze 已退出锁屏，再移除软件包管理的符号链接。其他 Gaze 客户端仍可使用已录入的数据。
 
-Then remove `gaze-omarchy-bin` (or the source-built `gaze-omarchy` package). Repeat
-disablement for each desktop user before removing a shared system package. The
-package removal guard checks default `/home/*/.config` and `/root/.config`
-locations; users with custom `XDG_CONFIG_HOME` locations must disable explicitly.
-`gaze uninstall` restores the current user's Omarchy locker before removing Gaze
-and stops if restoration fails.
-
+所有桌面用户都应先禁用插件，再卸载共享的 `gaze-zh-omarchy` 软件包。卸载保护检查默认的 `/home/*/.config` 和 `/root/.config`，自定义 `XDG_CONFIG_HOME` 的用户须自行禁用。`gaze uninstall` 会先恢复当前用户的锁屏，恢复失败时停止卸载。

@@ -72,7 +72,7 @@ restore_authselect() {
 		rm -f "$AUTHSELECT_PREVIOUS" || true
 		return 0
 	fi
-	printf '\n\033[1;33m[Gaze Notice]\033[0m Could not switch authselect back to the "%s" profile.\n' "$profile" >&2
+	printf '\n\033[1;33m[Gaze 提示]\033[0m 无法将 authselect 恢复为“%s”配置。\n' "$profile" >&2
 	printf '密码仍可使用，但 authselect 仍指向已移除的 Gaze 配置。\n' >&2
 	printf '手动替换的 PAM 文件已保留。运行 "sudo authselect select %s --force"\n可修复此问题，并覆盖这些文件。\n\n' "$profile${features:+ ${features% }}" >&2
 }

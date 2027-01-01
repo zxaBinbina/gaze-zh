@@ -35,6 +35,37 @@ Omarchy 用户先在已解锁桌面运行 `gaze-omarchy disable`，升级后再�
 
 Fedora 与 openSUSE 的 RPM 依赖及 PAM 配置不同，请按系统选择。Ubuntu 24.04 包不保证适用于其他 Debian 或 Ubuntu 版本。没有匹配包时，安装器会停止并显示本指南。OSTree 系统请按系统的分层软件包流程安装，自动安装器暂不支持。
 
+## 通过 APT 或 DNF 安装与更新 {#repositories}
+
+[中文版软件源](https://zxabinbina.github.io/gaze-zh/) 对外公开，无需 GitHub 账号。APT 支持 Ubuntu 24.04（amd64、arm64）和 Linux Mint 22（amd64），DNF 支持 Fedora 44、45（x86_64、aarch64）。请勿在其他系统上强制套用这些源。
+
+首次配置需要 `curl`、`gpg`、`gpgv` 和管理员权限。以下命令下载并运行[配置脚本](https://github.com/zxaBinbina/gaze-zh/blob/main/packaging/repositories/setup.sh)，只添加软件源，不安装软件或修改 PAM。公钥指纹为 `42EB FFF8 6B0D 0E51 E3B8 F1D1 703B 1A76 B7B9 2FD5`。脚本会验证源配置签名，APT 校验索引及包校验和，DNF 校验索引和各 RPM 的签名。
+
+```sh
+curl -fsSLO https://zxabinbina.github.io/gaze-zh/setup.sh && sh setup.sh
+```
+
+### Ubuntu 24.04 和 Linux Mint 22
+
+```sh
+sudo apt update
+sudo apt install gaze-zh gaze-zh-gui
+```
+
+以后运行 `sudo apt update && sudo apt upgrade` 随系统升级；仅下载核心包用 `apt download gaze-zh`。如需停用源，删除 `/etc/apt/sources.list.d/gaze-zh.sources` 和 `/etc/apt/keyrings/gaze-zh.asc` 后运行 `sudo apt update`。
+
+### Fedora 44 和 45
+
+**使用 GNOME 从 0.7.0-1 或更早版本升级时**，旧包的清理脚本仍可能导致桌面退出。请先保存工作、注销桌面，再按 Ctrl+Alt+F3 切换到文本控制台登录并升级。
+
+```sh
+sudo dnf install gaze-zh gaze-zh-gui
+```
+
+以后运行 `sudo dnf upgrade --refresh 'gaze-zh*'` 更新已安装的组件；仅下载核心包用 `dnf download gaze-zh`。如需停用源，删除 `/etc/yum.repos.d/gaze-zh.repo` 和 `/etc/pki/rpm-gpg/gaze-zh.asc`。安装 RPM 后用 `authselect current` 查看当前配置。保留密码登录，不要强制替换已有的自定义配置或域账户后端。
+
+只需命令行时省略 `gaze-zh-gui`。桌面集成请在安装命令中追加上表对应包名，例如 KDE 用户追加 `gaze-zh-kde`。已有独立包名的手动安装用户也可以直接添加源并升级。停用源不会卸载已安装的软件。
+
 ## 硬件要求
 
 x86_64 的推理运行时需要 AVX2，ARM64 不受此限制。默认的人脸模板加密需要可用的 TPM 2.0；新安装时如果 TPM 无法使用，后台服务会保持停止。可在固件中启用 TPM，或明确在 `/etc/gaze/config.toml` 中设置 `[storage] encrypt_templates = false`，接受未加密的存储。已有设置不会由包名更改重置。
@@ -65,7 +96,7 @@ sha256sum -c SHA256SUMS
 按包内中文 `README.md` 的准确文件名安装。以下以 Fedora 的 KDE 方案为例：
 
 ```sh
-sudo dnf install ./gaze-zh-0.6.2-2.x86_64.rpm ./gaze-zh-gui-0.6.2-2.x86_64.rpm ./gaze-zh-kde-0.6.2-2.x86_64.rpm
+sudo dnf install ./gaze-zh-0.7.0-2.x86_64.rpm ./gaze-zh-gui-0.7.0-2.x86_64.rpm ./gaze-zh-kde-0.7.0-2.x86_64.rpm
 ```
 
 Ubuntu 用 `sudo apt install ./<文件名>.deb`，openSUSE 用 `sudo zypper install ./<文件名>.rpm`，Arch 用 `sudo pacman -U ./<文件名>.pkg.tar.zst`。每次选择当前需要的组件，不要一次安装全部桌面集成。

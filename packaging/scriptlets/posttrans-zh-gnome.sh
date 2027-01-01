@@ -11,7 +11,7 @@ for override in "$migration"/99-gaze*; do
     rm -f "$override"
 done
 if command -v dconf >/dev/null 2>&1; then
-    dconf update
+    dconf compile /etc/dconf/db/gdm /etc/dconf/db/gdm.d
 fi
 rm -f "$migration/pending"
 rmdir "$migration"
